@@ -784,7 +784,17 @@ select {
 }
 
 /* Side panels always fill their grid column, whatever their content */
-.workspace > .desktop-only > * {
-  flex: 1;
-  min-width: 0;
+@media (min-width: 768px) {
+  .workspace > .desktop-only {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .workspace > .desktop-only > *,
+  .workspace > .desktop-only .panel {
+    width: 100% !important;
+    max-width: none !important;
+    min-width: 0;
+  }
 }
