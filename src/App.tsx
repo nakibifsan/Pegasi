@@ -1,0 +1,1777 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import * as Comlink from 'comlink';
+import { FolderOpen, Moon, Sun } from 'lucide-react';
+import { APP_NAME, DEFAULT_STRIP_HEIGHT, MAX_ALIGNMENT_STARS } from './config/app';
+import { IDENTITY_TRANSFORM } from './core/astro/alignment';
+import {
+  generateSampleGrid,
+  measureSampleBox,
+  type BackgroundExtractionConfig,
+  type SampleBox,
+} from './core/astro/background';
+import {
+  applyHorizonLineToMask,
+  paintSkyMaskBrush,
+} from './core/astro/freezeGround';
+import { buildRawMasterFrame, buildRgbMasterToOpfs } from './core/astro/calibration';
+import { exportStackedTiff } from './core/io/exportTiff';
+import { decodeRawToOpfs, isRawFile, RAW_EXTENSIONS } from './core/raw/rawDecoder';
+import {
+  checkStorageAndLimits,
+  clearOpfsCache,
+  setCustomCacheDir,
+} from './core/storage/opfsCache';
+import {
+  BackgroundExtractionPanel,
+  type BgToolMode,
+  type BgViewMode,
+} from './components/BackgroundExtractionPanel';
+import {
+  CropPanel,
+  type CropAspectPreset,
+  type NormalizedCropRect,
+} from './components/CropPanel';
+import {
+  DraggableBottomSheet,
+  MobileBottomNav,
+  type MobileTab,
+} from './components/MobileBottomSheet';
+import { FrameSidebar } from './components/FrameSidebar';
+import {
+  PreviewCanvas,
+  type PreviewBuffer,
+  type StackedLayerView,
+} from './components/PreviewCanvas';
+import { SettingsPanel, type FreezeMaskTool } from './components/SettingsPanel';
+import type {
+  CalibrationType,
+  DetectedStar,
+  FrameItem,
+  ProgressState,
+  StackSettings,
+  ThemeMode,
+} from './types/stacking';
+import type { StackWorkerApi } from './workers/stackWorker';
+
+const INITIAL_PROGRESS: ProgressState = {
+  phase: 'idle',
+  current: 0,
+  total: 0,
+  message: '',
+  etaSeconds: null,
+  startedAt: null,
+};
+
+export function App() {
+  const [theme, setTheme] = useState<ThemeMode>('dark');
+  const [frames, setFrames] = useState<FrameItem[]>([]);
+  const [biasFiles, setBiasFiles] = useState<File[]>([]);
+  const [darkFiles, setDarkFiles] = useState<File[]>([]);
+  const [flatFiles, setFlatFiles] = useState<File[]>([]);
+  const [selectedFrameId, setSelectedFrameId] = useState<string | null>(null);
+  const [originalStackedPreview, setOriginalStackedPreview] = useState<PreviewBuffer | null>(null);
+  const [stackedPreview, setStackedPreview] = useState<PreviewBuffer | null>(null);
+  const [skyLayerPreview, setSkyLayerPreview] = useState<PreviewBuffer | null>(null);
+  const [groundLayerPreview, setGroundLayerPreview] = useState<PreviewBuffer | null>(null);
+  const [stackedLayerView, setStackedLayerView] = useState<StackedLayerView>('blended');
+  const [originalOutputOpfsKey, setOriginalOutputOpfsKey] = useState<string | null>(null);
+  const [outputOpfsKey, setOutputOpfsKey] = useState<string | null>(null);
+  const [stackedColorMeta, setStackedColorMeta] = useState<FrameItem['metadata']>();
+  const [viewMode, setViewMode] = useState<'frame' | 'stacked'>('frame');
+
+  // Background Extraction tool state
+  const [bgOpen, setBgOpen] = useState(false);
+  const [bgConfig, setBgConfig] = useState<BackgroundExtractionConfig>({
+    modelType: 'polynomial',
+    polyDegree: 1,
+    rbfSmoothing: 0.15,
+    correctionMode: 'subtract',
+    samplesPerRow: 12,
+    boxSizePx: 20,
+  });
+  const [bgToolMode, setBgToolMode] = useState<BgToolMode>('samples');
+  const [bgViewMode, setBgViewMode] = useState<BgViewMode>('split');
+  const [bgBrushRadius, setBgBrushRadius] = useState(36);
+  const [bgBoxes, setBgBoxes] = useState<SampleBox[]>([]);
+  const [bgMask, setBgMask] = useState<Uint8Array | null>(null);
+  const [bgCorrectedPreview, setBgCorrectedPreview] = useState<Float32Array | null>(null);
+  const [bgModelPreview, setBgModelPreview] = useState<Float32Array | null>(null);
+
+  // Crop tool state
+  const [cropOpen, setCropOpen] = useState(false);
+  const [cropRect, setCropRect] = useState<NormalizedCropRect>({
+    nx: 0.05,
+    ny: 0.05,
+    nw: 0.9,
+    nh: 0.9,
+  });
+  const [cropAspect, setCropAspect] = useState<CropAspectPreset>('free');
+  const [cropRotationDeg, setCropRotationDeg] = useState(0);
+  const [stackedFullDims, setStackedFullDims] = useState<{ width: number; height: number } | null>(null);
+  const [mobileTab, setMobileTab] = useState<MobileTab | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [cacheFolderName, setCacheFolderName] = useState<string | null>(null);
+  const [progress, setProgress] = useState<ProgressState>(INITIAL_PROGRESS);
+
+  const [settings, setSettings] = useState<StackSettings>({
+    interpolation: 'bilinear',
+    stackMethod: 'average',
+    kappa: 2.5,
+    kappaIterations: 5,
+    distortionCorrection: 'none',
+    freezeGround: false,
+    groundMode: 'stack',
+    maskFeatherPx: 12,
+    autoStretch: true,
+    removeLightPollution: false,
+    exportApplyBackgroundExtraction: false,
+    exportApplyStretch: false,
+    detectionThresholdSigma: 5.0,
+    maxStars: MAX_ALIGNMENT_STARS,
+    ransacTolerancePx: 2.5,
+    stripHeight: DEFAULT_STRIP_HEIGHT,
+  });
+
+  // Freeze Ground mask state (full-resolution Uint8Array: 255 = sky, 0 = ground)
+  const [maskTool, setMaskTool] = useState<FreezeMaskTool>('paint');
+  const [maskBrushSize, setMaskBrushSize] = useState(100);
+  const [showMaskOverlay, setShowMaskOverlay] = useState(true);
+  const [skyMaskVersion, setSkyMaskVersion] = useState(0);
+  const skyMaskRef = useRef<Uint8Array | null>(null);
+  const skyMaskDimsRef = useRef<{ width: number; height: number } | null>(null);
+  const skyMaskUndoRef = useRef<Uint8Array[]>([]);
+
+  const workerRef = useRef<Comlink.Remote<StackWorkerApi> | null>(null);
+  const rawWorkerRef = useRef<Worker | null>(null);
+  const starsMapRef = useRef<Map<string, DetectedStar[]>>(new Map());
+  const cancelRef = useRef(false);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+  }, [theme]);
+
+  useEffect(() => {
+    // Clean up any stale OPFS cache from previous sessions on startup
+    clearOpfsCache();
+    const w = new Worker(new URL('./workers/stackWorker.ts', import.meta.url), {
+      type: 'module',
+    });
+    rawWorkerRef.current = w;
+    workerRef.current = Comlink.wrap<StackWorkerApi>(w);
+    return () => {
+      w.terminate();
+    };
+  }, []);
+
+  const isBusy =
+    progress.phase === 'checking' ||
+    progress.phase === 'analyzing' ||
+    progress.phase === 'stacking' ||
+    progress.phase === 'exporting';
+
+  const handleAddFiles = useCallback(
+    async (fileList: FileList | File[]) => {
+      const worker = workerRef.current;
+      if (!worker) return;
+
+      const accepted = Array.from(fileList).filter(
+        (f) => /\.(tif|tiff|jpe?g|png)$/i.test(f.name) || RAW_EXTENSIONS.test(f.name)
+      );
+      if (accepted.length === 0) return;
+
+      setErrorBanner(null);
+      cancelRef.current = false;
+      await worker.resetCancel();
+
+      const newItems: FrameItem[] = accepted.map((file, idx) => ({
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}_${idx}`,
+        file,
+        name: file.name,
+        size: file.size,
+        included: true,
+        isReference: false,
+        status: 'pending',
+        starCount: null,
+        fwhm: null,
+        transform: null,
+        inliers: null,
+        residualPx: null,
+      }));
+
+      setFrames((prev) => {
+        const hasRef = prev.some((f) => f.isReference);
+        if (!hasRef && newItems.length > 0) {
+          newItems[0].isReference = true;
+        }
+        return [...prev, ...newItems];
+      });
+
+      setSelectedFrameId((prev) => prev ?? newItems[0].id);
+
+      const startedAt = performance.now();
+      setProgress({
+        phase: 'analyzing',
+        current: 0,
+        total: newItems.length,
+        message: `Analyzing ${newItems.length} frame(s)…`,
+        etaSeconds: null,
+        startedAt,
+      });
+
+      for (let i = 0; i < newItems.length; i++) {
+        if (cancelRef.current) {
+          setProgress({
+            phase: 'cancelled',
+            current: i,
+            total: newItems.length,
+            message: 'Analysis cancelled',
+            etaSeconds: null,
+            startedAt: null,
+          });
+          return;
+        }
+
+        const item = newItems[i];
+        setFrames((prev) =>
+          prev.map((f) => (f.id === item.id ? { ...f, status: 'analyzing' } : f))
+        );
+
+        try {
+          let predecoded: { metadata: NonNullable<FrameItem['metadata']>; opfsKey: string } | undefined;
+          if (isRawFile(item.file)) {
+            predecoded = await decodeRawToOpfs(item.id, item.file);
+          }
+
+          const res = await worker.analyzeFrame(
+            item.id,
+            item.file,
+            settings.detectionThresholdSigma,
+            settings.maxStars,
+            predecoded
+          );
+
+          starsMapRef.current.set(item.id, res.starResult.stars);
+
+          setFrames((prev) =>
+            prev.map((f) =>
+              f.id === item.id
+                ? {
+                    ...f,
+                    status: 'ready',
+                    metadata: res.metadata,
+                    opfsKey: res.opfsKey,
+                    starCount: res.starResult.totalCount,
+                    fwhm: res.starResult.medianFwhm,
+                    preview: res.preview,
+                  }
+                : f
+            )
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Failed to read frame';
+          if (msg === 'Cancelled') {
+            setProgress({
+              phase: 'cancelled',
+              current: i,
+              total: newItems.length,
+              message: 'Analysis cancelled',
+              etaSeconds: null,
+              startedAt: null,
+            });
+            return;
+          }
+          setFrames((prev) =>
+            prev.map((f) =>
+              f.id === item.id ? { ...f, status: 'error', error: msg, included: false } : f
+            )
+          );
+        }
+
+        const elapsedSec = (performance.now() - startedAt) / 1000;
+        const done = i + 1;
+        const eta = done < newItems.length ? (elapsedSec / done) * (newItems.length - done) : 0;
+
+        setProgress({
+          phase: 'analyzing',
+          current: done,
+          total: newItems.length,
+          message: `Analyzed ${done}/${newItems.length}: ${item.name}`,
+          etaSeconds: eta,
+          startedAt,
+        });
+      }
+
+      setProgress({
+        phase: 'done',
+        current: newItems.length,
+        total: newItems.length,
+        message: `Ready (${newItems.length} frame(s) analyzed)`,
+        etaSeconds: null,
+        startedAt: null,
+      });
+    },
+    [settings.detectionThresholdSigma, settings.maxStars]
+  );
+
+  const handleCancel = useCallback(async () => {
+    cancelRef.current = true;
+    await workerRef.current?.requestCancel();
+  }, []);
+
+  // Ensure full-resolution sky mask exists when Freeze Ground is enabled and a reference frame is ready
+  const refReadyFrame =
+    frames.find((f) => f.isReference && f.metadata) ?? frames.find((f) => f.metadata);
+  useEffect(() => {
+    if (!settings.freezeGround || !refReadyFrame?.metadata) return;
+    const { width, height } = refReadyFrame.metadata;
+    if (
+      !skyMaskRef.current ||
+      skyMaskDimsRef.current?.width !== width ||
+      skyMaskDimsRef.current?.height !== height
+    ) {
+      const m = new Uint8Array(width * height);
+      // Default: top 60% sky (255), bottom 40% ground (0)
+      const horizonRow = Math.floor(height * 0.6);
+      m.fill(255, 0, horizonRow * width);
+      skyMaskRef.current = m;
+      skyMaskDimsRef.current = { width, height };
+      skyMaskUndoRef.current = [];
+      setSkyMaskVersion((v) => v + 1);
+    }
+  }, [settings.freezeGround, refReadyFrame?.metadata]);
+
+  const handleBeginMaskStroke = useCallback(() => {
+    if (!skyMaskRef.current) return;
+    skyMaskUndoRef.current = [
+      ...skyMaskUndoRef.current.slice(-9),
+      new Uint8Array(skyMaskRef.current),
+    ];
+  }, []);
+
+  const handlePaintSkyMask = useCallback(
+    (nx: number, ny: number) => {
+      if (!skyMaskRef.current || !skyMaskDimsRef.current) return;
+      paintSkyMaskBrush(
+        skyMaskRef.current,
+        skyMaskDimsRef.current.width,
+        skyMaskDimsRef.current.height,
+        nx,
+        ny,
+        maskBrushSize,
+        maskTool === 'erase' ? 0 : 255
+      );
+      setSkyMaskVersion((v) => v + 1);
+    },
+    [maskBrushSize, maskTool]
+  );
+
+  const handleApplyHorizonLine = useCallback((x1: number, y1: number, x2: number, y2: number) => {
+    if (!skyMaskRef.current || !skyMaskDimsRef.current) return;
+    applyHorizonLineToMask(
+      skyMaskRef.current,
+      skyMaskDimsRef.current.width,
+      skyMaskDimsRef.current.height,
+      x1,
+      y1,
+      x2,
+      y2
+    );
+    setSkyMaskVersion((v) => v + 1);
+  }, []);
+
+  const handleInvertMask = useCallback(() => {
+    if (!skyMaskRef.current) return;
+    handleBeginMaskStroke();
+    const m = skyMaskRef.current;
+    for (let i = 0; i < m.length; i++) {
+      m[i] = m[i] > 127 ? 0 : 255;
+    }
+    setSkyMaskVersion((v) => v + 1);
+  }, [handleBeginMaskStroke]);
+
+  const handleUndoMask = useCallback(() => {
+    const prev = skyMaskUndoRef.current.pop();
+    if (!prev) return;
+    skyMaskRef.current = prev;
+    setSkyMaskVersion((v) => v + 1);
+  }, []);
+
+  const handleClearAll = useCallback(async () => {
+    setFrames([]);
+    setSelectedFrameId(null);
+    setOriginalStackedPreview(null);
+    setStackedPreview(null);
+    setSkyLayerPreview(null);
+    setGroundLayerPreview(null);
+    setStackedLayerView('blended');
+    setOriginalOutputOpfsKey(null);
+    setOutputOpfsKey(null);
+    skyMaskRef.current = null;
+    skyMaskDimsRef.current = null;
+    skyMaskUndoRef.current = [];
+    setBgOpen(false);
+    setBgBoxes([]);
+    setBgMask(null);
+    setBgCorrectedPreview(null);
+    setBgModelPreview(null);
+    setViewMode('frame');
+    setErrorBanner(null);
+    setProgress(INITIAL_PROGRESS);
+    starsMapRef.current.clear();
+    await workerRef.current?.clearCache();
+  }, []);
+
+  const handleAddCalibrationFiles = useCallback(
+    (type: CalibrationType, fileList: FileList | File[]) => {
+      const accepted = Array.from(fileList).filter(
+        (f) => /\.(tif|tiff|jpe?g|png)$/i.test(f.name) || RAW_EXTENSIONS.test(f.name)
+      );
+      if (accepted.length === 0) return;
+      if (type === 'bias') setBiasFiles((prev) => [...prev, ...accepted]);
+      else if (type === 'dark') setDarkFiles((prev) => [...prev, ...accepted]);
+      else setFlatFiles((prev) => [...prev, ...accepted]);
+    },
+    []
+  );
+
+  const handleClearCalibrationFiles = useCallback((type: CalibrationType) => {
+    if (type === 'bias') setBiasFiles([]);
+    else if (type === 'dark') setDarkFiles([]);
+    else setFlatFiles([]);
+  }, []);
+
+  const handleToggleInclude = useCallback((id: string) => {
+    setFrames((prev) =>
+      prev.map((f) => (f.id === id ? { ...f, included: !f.included } : f))
+    );
+  }, []);
+
+  const handleSetReference = useCallback((id: string) => {
+    setFrames((prev) =>
+      prev.map((f) => ({
+        ...f,
+        isReference: f.id === id,
+        included: f.id === id ? true : f.included,
+      }))
+    );
+  }, []);
+
+  const handleStartStack = useCallback(async () => {
+    const worker = workerRef.current;
+    if (!worker) return;
+
+    setErrorBanner(null);
+    cancelRef.current = false;
+    await worker.resetCancel();
+
+    const included = frames.filter((f) => f.included && f.status === 'ready' && f.metadata);
+    if (included.length < 2) {
+      setErrorBanner('Select at least 2 ready frames to stack.');
+      return;
+    }
+
+    const refFrame = included.find((f) => f.isReference) ?? included[0];
+    const activeSkyMask =
+      settings.freezeGround && skyMaskRef.current && refFrame.metadata ? skyMaskRef.current : null;
+    const filterSkyStars = (stars: DetectedStar[]) => {
+      if (!activeSkyMask || !refFrame.metadata) return stars;
+      const w = refFrame.metadata.width;
+      const h = refFrame.metadata.height;
+      return stars.filter((s) => {
+        const sx = Math.max(0, Math.min(w - 1, Math.round(s.x)));
+        const sy = Math.max(0, Math.min(h - 1, Math.round(s.y)));
+        return activeSkyMask[sy * w + sx] > 127;
+      });
+    };
+
+    const rawRefStars = starsMapRef.current.get(refFrame.id) ?? [];
+    const refStars = filterSkyStars(rawRefStars);
+    if (refStars.length < 4) {
+      setErrorBanner(
+        `Reference frame "${refFrame.name}" has too few detected stars${
+          activeSkyMask ? ' inside the sky mask' : ''
+        } (${refStars.length}).`
+      );
+      return;
+    }
+
+    setProgress({
+      phase: 'checking',
+      current: 0,
+      total: 1,
+      message: 'Checking storage & memory limits…',
+      etaSeconds: null,
+      startedAt: performance.now(),
+    });
+
+    const storageCheck = await checkStorageAndLimits(included);
+    if (!storageCheck.ok) {
+      setErrorBanner(storageCheck.message ?? 'Insufficient browser storage.');
+      setProgress(INITIAL_PROGRESS);
+      return;
+    }
+
+    // Build calibration masters (Phase 3 & Phase 4 pre-demosaic RAW calibration)
+    const hasCalFiles = biasFiles.length > 0 || darkFiles.length > 0 || flatFiles.length > 0;
+    let rgbCalibration: { biasKey?: string; darkKey?: string; flatKey?: string } | undefined;
+    const rawFramesToCalibrate = included.filter((f) => f.metadata?.format === 'raw');
+
+    if (hasCalFiles) {
+      setProgress({
+        phase: 'checking',
+        current: 0,
+        total: 1,
+        message: 'Building Master Bias / Dark / Flat calibration frames…',
+        etaSeconds: null,
+        startedAt: performance.now(),
+      });
+
+      try {
+        if (rawFramesToCalibrate.length > 0) {
+          const rawBias = await buildRawMasterFrame(biasFiles, 'bias');
+          const rawDark = await buildRawMasterFrame(darkFiles, 'dark', rawBias?.data);
+          const rawFlat = await buildRawMasterFrame(flatFiles, 'flat', rawBias?.data);
+
+          if (rawBias || rawDark || rawFlat) {
+            for (let i = 0; i < rawFramesToCalibrate.length; i++) {
+              const rf = rawFramesToCalibrate[i];
+              setProgress({
+                phase: 'checking',
+                current: i + 1,
+                total: rawFramesToCalibrate.length,
+                message: `Calibrating RAW before demosaicing (${i + 1}/${rawFramesToCalibrate.length})…`,
+                etaSeconds: null,
+                startedAt: performance.now(),
+              });
+              await decodeRawToOpfs(rf.id, rf.file, {
+                masterBias: rawBias?.data,
+                masterDark: rawDark?.data,
+                masterFlat: rawFlat?.data,
+              });
+            }
+          }
+        }
+
+        const hasNonRaw = included.some((f) => f.metadata?.format !== 'raw');
+        if (hasNonRaw) {
+          const bRes = await buildRgbMasterToOpfs(biasFiles, 'bias', 'master_bias.u16');
+          const dRes = await buildRgbMasterToOpfs(darkFiles, 'dark', 'master_dark.u16');
+          const fRes = await buildRgbMasterToOpfs(flatFiles, 'flat', 'master_flat.u16');
+          if (bRes || dRes || fRes) {
+            rgbCalibration = {
+              biasKey: bRes?.opfsKey,
+              darkKey: dRes?.opfsKey,
+              flatKey: fRes?.opfsKey,
+            };
+          }
+        }
+      } catch (err) {
+        setErrorBanner(err instanceof Error ? err.message : 'Calibration failed');
+        setProgress(INITIAL_PROGRESS);
+        return;
+      }
+    }
+
+    // Align all included frames against reference
+    const alignedInputs: Array<{
+      id: string;
+      file: File;
+      metadata: NonNullable<FrameItem['metadata']>;
+      opfsKey?: string;
+      transform: NonNullable<FrameItem['transform']>;
+    }> = [];
+
+    const failedNames: string[] = [];
+
+    for (let i = 0; i < included.length; i++) {
+      const f = included[i];
+      if (f.id === refFrame.id) {
+        alignedInputs.push({
+          id: f.id,
+          file: f.file,
+          metadata: f.metadata!,
+          opfsKey: f.opfsKey,
+          transform: IDENTITY_TRANSFORM,
+        });
+        continue;
+      }
+
+      const srcStars = filterSkyStars(starsMapRef.current.get(f.id) ?? []);
+      const alignRes = await worker.alignFrameStars(
+        refStars,
+        srcStars,
+        settings.ransacTolerancePx,
+        settings.distortionCorrection
+      );
+
+      if (!alignRes) {
+        failedNames.push(f.name);
+        continue;
+      }
+
+      alignedInputs.push({
+        id: f.id,
+        file: f.file,
+        metadata: f.metadata!,
+        opfsKey: f.opfsKey,
+        transform: alignRes.transform,
+      });
+    }
+
+    if (alignedInputs.length < 2) {
+      setErrorBanner(
+        `Alignment failed for too many frames (${failedNames.join(', ')}). Try adjusting RANSAC tolerance or star threshold.`
+      );
+      setProgress(INITIAL_PROGRESS);
+      return;
+    }
+
+    if (failedNames.length > 0) {
+      setErrorBanner(
+        `Skipped ${failedNames.length} frame(s) that could not be aligned: ${failedNames.join(', ')}`
+      );
+    }
+
+    const startedAt = performance.now();
+    const outKey = `stacked_${Date.now()}.tiff`;
+
+    // Reduce strip height on low-memory devices & acquire Screen Wake Lock
+    const devMem = (navigator as unknown as { deviceMemory?: number }).deviceMemory;
+    const isLowMem = typeof devMem === 'number' && devMem <= 4;
+    const effectiveSettings: StackSettings = isLowMem
+      ? { ...settings, stripHeight: Math.min(settings.stripHeight, 128) }
+      : settings;
+
+    let wakeLock: { release: () => Promise<void> } | null = null;
+    try {
+      const wlApi = (navigator as unknown as { wakeLock?: { request: (t: string) => Promise<{ release: () => Promise<void> }> } }).wakeLock;
+      if (wlApi) {
+        wakeLock = await wlApi.request('screen').catch(() => null);
+      }
+    } catch {
+      // Wake Lock not supported or denied
+    }
+
+    if (alignedInputs.length >= 25 || isLowMem) {
+      setProgress({
+        phase: 'stacking',
+        current: 0,
+        total: 1,
+        message: 'Keep screen on and do not switch apps while stacking…',
+        etaSeconds: null,
+        startedAt,
+      });
+    }
+
+    try {
+      const result = await worker.stackFrames(
+        alignedInputs,
+        refFrame.metadata!,
+        effectiveSettings,
+        outKey,
+        Comlink.proxy((completed: number, total: number, message: string) => {
+          const elapsed = (performance.now() - startedAt) / 1000;
+          const eta = completed > 0 ? (elapsed / completed) * (total - completed) : null;
+          setProgress({
+            phase: 'stacking',
+            current: completed,
+            total,
+            message: `${message} (don't switch apps)`,
+            etaSeconds: eta,
+            startedAt,
+          });
+        }),
+        rgbCalibration,
+        activeSkyMask ? { skyMask: activeSkyMask, refFrameId: refFrame.id } : undefined
+      );
+
+      const previewBuf: PreviewBuffer = {
+        label: `Stacked (${alignedInputs.length} frames, ${result.width}×${result.height})`,
+        width: result.preview.width,
+        height: result.preview.height,
+        rgbFloat: result.preview.rgbFloat,
+      };
+      setOriginalOutputOpfsKey(result.outputOpfsKey);
+      setOutputOpfsKey(result.outputOpfsKey);
+      setOriginalStackedPreview(previewBuf);
+      setStackedPreview(previewBuf);
+      setSkyLayerPreview(
+        result.skyPreview
+          ? {
+              label: `Sky Layer (${result.width}×${result.height})`,
+              width: result.skyPreview.width,
+              height: result.skyPreview.height,
+              rgbFloat: result.skyPreview.rgbFloat,
+            }
+          : null
+      );
+      setGroundLayerPreview(
+        result.groundPreview
+          ? {
+              label: `Ground Layer (${result.width}×${result.height})`,
+              width: result.groundPreview.width,
+              height: result.groundPreview.height,
+              rgbFloat: result.groundPreview.rgbFloat,
+            }
+          : null
+      );
+      setStackedLayerView('blended');
+      setStackedFullDims({ width: result.width, height: result.height });
+      setStackedColorMeta(refFrame.metadata);
+      setBgOpen(false);
+      setCropOpen(false);
+      setViewMode('stacked');
+      setProgress({
+        phase: 'done',
+        current: 1,
+        total: 1,
+        message: `Stacked ${alignedInputs.length} frames successfully`,
+        etaSeconds: null,
+        startedAt: null,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Stacking failed';
+      if (msg === 'Cancelled') {
+        setProgress({
+          phase: 'cancelled',
+          current: 0,
+          total: 1,
+          message: 'Stacking cancelled',
+          etaSeconds: null,
+          startedAt: null,
+        });
+      } else {
+        setErrorBanner(msg);
+        setProgress(INITIAL_PROGRESS);
+      }
+    } finally {
+      if (wakeLock) {
+        await wakeLock.release().catch(() => {});
+      }
+    }
+  }, [frames, settings, biasFiles, darkFiles, flatFiles]);
+
+  const handleGrantFolderAccess = useCallback(async () => {
+    const picker = (
+      window as unknown as {
+        showDirectoryPicker?: (opts: { mode: 'readwrite' }) => Promise<FileSystemDirectoryHandle>;
+      }
+    ).showDirectoryPicker;
+
+    if (typeof picker !== 'function') {
+      setErrorBanner(
+        'Your browser does not support folder access permissions (showDirectoryPicker). Please use Chrome or Edge on desktop.'
+      );
+      return;
+    }
+
+    try {
+      const dirHandle = await picker({ mode: 'readwrite' });
+      setCustomCacheDir(dirHandle);
+      await workerRef.current?.setCacheDirHandle(dirHandle);
+      setCacheFolderName(dirHandle.name);
+      setErrorBanner(null);
+    } catch (err) {
+      if ((err as DOMException)?.name !== 'AbortError') {
+        setErrorBanner(err instanceof Error ? err.message : 'Failed to grant folder permission');
+      }
+    }
+  }, []);
+
+  const selectedFrame = frames.find((f) => f.id === selectedFrameId) ?? null;
+  const hasEditableImage =
+    Boolean(outputOpfsKey) ||
+    Boolean(selectedFrame?.status === 'ready' && selectedFrame.preview && selectedFrame.metadata);
+
+  const ensureActiveTiffForTools = useCallback(async (): Promise<{
+    opfsKey: string;
+    preview: PreviewBuffer;
+    dims: { width: number; height: number };
+  } | null> => {
+    if (outputOpfsKey && stackedPreview && stackedFullDims) {
+      return { opfsKey: outputOpfsKey, preview: stackedPreview, dims: stackedFullDims };
+    }
+    if (!selectedFrame || selectedFrame.status !== 'ready' || !selectedFrame.metadata || !selectedFrame.preview || !workerRef.current) {
+      return null;
+    }
+
+    const meta = selectedFrame.metadata;
+    const outKey = `single_${selectedFrame.id}_${Date.now()}.tiff`;
+    await workerRef.current.prepareSingleFrameTiff(
+      selectedFrame.file,
+      meta,
+      selectedFrame.opfsKey,
+      outKey
+    );
+
+    const previewBuf: PreviewBuffer = {
+      label: `${selectedFrame.name} (${meta.width}×${meta.height})`,
+      width: selectedFrame.preview.width,
+      height: selectedFrame.preview.height,
+      rgbFloat: selectedFrame.preview.rgbFloat,
+    };
+    const dims = { width: meta.width, height: meta.height };
+
+    setOriginalOutputOpfsKey(outKey);
+    setOutputOpfsKey(outKey);
+    setOriginalStackedPreview(previewBuf);
+    setStackedPreview(previewBuf);
+    setStackedFullDims(dims);
+    setStackedColorMeta(meta);
+
+    return { opfsKey: outKey, preview: previewBuf, dims };
+  }, [outputOpfsKey, stackedPreview, stackedFullDims, selectedFrame]);
+
+  const handleExport = useCallback(async () => {
+    try {
+      const target = await ensureActiveTiffForTools();
+      if (!target) return;
+      const suffix = [
+        settings.exportApplyBackgroundExtraction ? 'lp_removed' : '',
+        settings.exportApplyStretch ? 'stretched' : '',
+      ]
+        .filter(Boolean)
+        .join('_');
+      const filename = suffix ? `stacked_${suffix}.tiff` : 'stacked_output.tiff';
+
+      await exportStackedTiff(target.opfsKey, {
+        suggestedName: filename,
+        applyBackgroundExtraction: settings.exportApplyBackgroundExtraction,
+        applyStretch: settings.exportApplyStretch,
+        preview: target.preview,
+      });
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Export failed');
+    }
+  }, [
+    ensureActiveTiffForTools,
+    settings.exportApplyBackgroundExtraction,
+    settings.exportApplyStretch,
+  ]);
+
+  // Recompute Background Extraction preview in Web Worker whenever boxes or config change
+  useEffect(() => {
+    if (!bgOpen || !originalStackedPreview || !workerRef.current || bgBoxes.length === 0) return;
+    let cancelled = false;
+
+    const runPreview = async () => {
+      try {
+        const copy = new Float32Array(originalStackedPreview.rgbFloat);
+        const res = await workerRef.current!.computeBackgroundPreview(
+          bgBoxes,
+          3,
+          {
+            modelType: bgConfig.modelType,
+            polyDegree: bgConfig.polyDegree,
+            rbfSmoothing: bgConfig.rbfSmoothing,
+            correctionMode: bgConfig.correctionMode,
+          },
+          Comlink.transfer(copy, [copy.buffer]),
+          originalStackedPreview.width,
+          originalStackedPreview.height,
+          stackedColorMeta?.color
+        );
+        if (!cancelled) {
+          setBgCorrectedPreview(res.correctedPreview);
+          setBgModelPreview(res.modelPreview);
+        }
+      } catch {
+        // Ignore transient preview errors
+      }
+    };
+    runPreview();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    bgOpen,
+    originalStackedPreview,
+    bgBoxes,
+    bgConfig.modelType,
+    bgConfig.polyDegree,
+    bgConfig.rbfSmoothing,
+    bgConfig.correctionMode,
+    stackedColorMeta,
+  ]);
+
+  const buildPreviewGroundExclusionMask = useCallback(
+    (pw: number, ph: number) => {
+      const mask = new Uint8Array(pw * ph);
+      if (settings.freezeGround && skyMaskRef.current && skyMaskDimsRef.current) {
+        const mw = skyMaskDimsRef.current.width;
+        const mh = skyMaskDimsRef.current.height;
+        const sm = skyMaskRef.current;
+        for (let py = 0; py < ph; py++) {
+          const sy = Math.min(mh - 1, Math.floor((py / ph) * mh));
+          for (let px = 0; px < pw; px++) {
+            const sx = Math.min(mw - 1, Math.floor((px / pw) * mw));
+            if (sm[sy * mw + sx] <= 127) {
+              mask[py * pw + px] = 1;
+            }
+          }
+        }
+      }
+      return mask;
+    },
+    [settings.freezeGround]
+  );
+
+  const handleOpenBackgroundExtraction = useCallback(async () => {
+    const target = await ensureActiveTiffForTools();
+    if (!target) return;
+    const mask = buildPreviewGroundExclusionMask(
+      target.preview.width,
+      target.preview.height
+    );
+    const grid = generateSampleGrid(
+      target.preview.rgbFloat,
+      target.preview.width,
+      target.preview.height,
+      3,
+      bgConfig.samplesPerRow,
+      bgConfig.boxSizePx,
+      mask
+    );
+    setBgMask(mask);
+    setBgBoxes(grid);
+    setBgOpen(true);
+    setCropOpen(false);
+    setViewMode('stacked');
+  }, [
+    ensureActiveTiffForTools,
+    bgConfig.samplesPerRow,
+    bgConfig.boxSizePx,
+    buildPreviewGroundExclusionMask,
+  ]);
+
+  const handleRegenerateBgGrid = useCallback(() => {
+    if (!originalStackedPreview) return;
+    const grid = generateSampleGrid(
+      originalStackedPreview.rgbFloat,
+      originalStackedPreview.width,
+      originalStackedPreview.height,
+      3,
+      bgConfig.samplesPerRow,
+      bgConfig.boxSizePx,
+      bgMask ?? undefined
+    );
+    setBgBoxes(grid);
+  }, [originalStackedPreview, bgConfig.samplesPerRow, bgConfig.boxSizePx, bgMask]);
+
+  const handleClickAddOrRemoveBgBox = useCallback(
+    (nx: number, ny: number) => {
+      if (!originalStackedPreview) return;
+      const hitTolX = (bgConfig.boxSizePx * 0.65) / originalStackedPreview.width;
+      const hitTolY = (bgConfig.boxSizePx * 0.65) / originalStackedPreview.height;
+
+      setBgBoxes((prev) => {
+        const hitIdx = prev.findIndex(
+          (b) => Math.abs(b.nx - nx) <= hitTolX && Math.abs(b.ny - ny) <= hitTolY
+        );
+        if (hitIdx !== -1) {
+          return prev.filter((_, idx) => idx !== hitIdx);
+        }
+        const m = measureSampleBox(
+          originalStackedPreview.rgbFloat,
+          originalStackedPreview.width,
+          originalStackedPreview.height,
+          3,
+          nx,
+          ny,
+          bgConfig.boxSizePx,
+          bgMask ?? undefined
+        );
+        return [
+          ...prev,
+          {
+            id: `user_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            nx,
+            ny,
+            active: !m.isMasked && !m.isBorder,
+            values: m.values,
+            localMad: m.localMad,
+          },
+        ];
+      });
+    },
+    [originalStackedPreview, bgConfig.boxSizePx, bgMask]
+  );
+
+  const handleDragBgBox = useCallback(
+    (boxId: string, nx: number, ny: number) => {
+      if (!originalStackedPreview) return;
+      const m = measureSampleBox(
+        originalStackedPreview.rgbFloat,
+        originalStackedPreview.width,
+        originalStackedPreview.height,
+        3,
+        nx,
+        ny,
+        bgConfig.boxSizePx,
+        bgMask ?? undefined
+      );
+      setBgBoxes((prev) =>
+        prev.map((b) =>
+          b.id === boxId
+            ? {
+                ...b,
+                nx,
+                ny,
+                active: !m.isMasked && !m.isBorder,
+                rejectedReason: m.isMasked ? 'masked' : m.isBorder ? 'border' : undefined,
+                values: m.values,
+                localMad: m.localMad,
+              }
+            : b
+        )
+      );
+    },
+    [originalStackedPreview, bgConfig.boxSizePx, bgMask]
+  );
+
+  const handlePaintBgMask = useCallback(
+    (nx: number, ny: number) => {
+      if (!originalStackedPreview || !bgMask) return;
+      const w = originalStackedPreview.width;
+      const h = originalStackedPreview.height;
+      const cx = Math.round(nx * w);
+      const cy = Math.round(ny * h);
+      const r = bgBrushRadius;
+      const r2 = r * r;
+
+      const x0 = Math.max(0, cx - r);
+      const x1 = Math.min(w - 1, cx + r);
+      const y0 = Math.max(0, cy - r);
+      const y1 = Math.min(h - 1, cy + r);
+
+      const nextMask = new Uint8Array(bgMask);
+      for (let y = y0; y <= y1; y++) {
+        const dy = y - cy;
+        for (let x = x0; x <= x1; x++) {
+          const dx = x - cx;
+          if (dx * dx + dy * dy <= r2) {
+            nextMask[y * w + x] = 1;
+          }
+        }
+      }
+      setBgMask(nextMask);
+
+      setBgBoxes((prev) =>
+        prev.map((b) => {
+          const bx = Math.round(b.nx * w);
+          const by = Math.round(b.ny * h);
+          if (nextMask[by * w + bx] > 0) {
+            return { ...b, active: false, rejectedReason: 'masked' };
+          }
+          return b;
+        })
+      );
+    },
+    [originalStackedPreview, bgMask, bgBrushRadius]
+  );
+
+  const handleApplyBackgroundExtraction = useCallback(async () => {
+    if (!originalOutputOpfsKey || !workerRef.current) return;
+    cancelRef.current = false;
+    await workerRef.current.resetCancel();
+    const outKey = `bg_extracted_${Date.now()}.tiff`;
+    const startedAt = performance.now();
+
+    try {
+      const res = await workerRef.current.applyBackgroundExtractionFullRes(
+        originalOutputOpfsKey,
+        outKey,
+        bgBoxes,
+        {
+          modelType: bgConfig.modelType,
+          polyDegree: bgConfig.polyDegree,
+          rbfSmoothing: bgConfig.rbfSmoothing,
+          correctionMode: bgConfig.correctionMode,
+        },
+        Comlink.proxy((completedRows: number, totalRows: number, message: string) => {
+          const elapsed = (performance.now() - startedAt) / 1000;
+          const eta = completedRows > 0 ? (elapsed / completedRows) * (totalRows - completedRows) : null;
+          setProgress({
+            phase: 'stacking',
+            current: completedRows,
+            total: totalRows,
+            message,
+            etaSeconds: eta,
+            startedAt,
+          });
+        }),
+        cropRotationDeg
+      );
+
+      setOutputOpfsKey(res.outputOpfsKey);
+      setStackedPreview({
+        label: `Background Extracted (${res.width}×${res.height})`,
+        width: res.preview.width,
+        height: res.preview.height,
+        rgbFloat: res.preview.rgbFloat,
+      });
+      setBgOpen(false);
+      setProgress({
+        phase: 'done',
+        current: 1,
+        total: 1,
+        message: 'Background extraction applied',
+        etaSeconds: null,
+        startedAt: null,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Background extraction failed';
+      if (msg === 'Cancelled') {
+        setProgress({
+          phase: 'cancelled',
+          current: 0,
+          total: 1,
+          message: 'Background extraction cancelled',
+          etaSeconds: null,
+          startedAt: null,
+        });
+      } else {
+        setErrorBanner(msg);
+      }
+    }
+  }, [originalOutputOpfsKey, bgBoxes, bgConfig]);
+
+  const handleResetBackgroundExtraction = useCallback(() => {
+    if (originalOutputOpfsKey && originalStackedPreview) {
+      setOutputOpfsKey(originalOutputOpfsKey);
+      setStackedPreview(originalStackedPreview);
+      const mask = new Uint8Array(originalStackedPreview.width * originalStackedPreview.height);
+      setBgMask(mask);
+      setBgBoxes(
+        generateSampleGrid(
+          originalStackedPreview.rgbFloat,
+          originalStackedPreview.width,
+          originalStackedPreview.height,
+          3,
+          bgConfig.samplesPerRow,
+          bgConfig.boxSizePx,
+          mask
+        )
+      );
+    }
+  }, [originalOutputOpfsKey, originalStackedPreview, bgConfig.samplesPerRow, bgConfig.boxSizePx]);
+
+  const handleOpenCrop = useCallback(async () => {
+    const target = await ensureActiveTiffForTools();
+    if (!target) return;
+    setBgOpen(false);
+    setCropAspect('free');
+    setCropRotationDeg(0);
+    setCropRect({ nx: 0.05, ny: 0.05, nw: 0.9, nh: 0.9 });
+    setCropOpen(true);
+    setViewMode('stacked');
+  }, [ensureActiveTiffForTools]);
+
+  const handleChangeCropAspect = useCallback(
+    (preset: CropAspectPreset) => {
+      setCropAspect(preset);
+      if (preset === 'free' || !stackedFullDims) return;
+      const [aw, ah] = preset.split(':').map(Number);
+      const targetRatio = (aw / ah) * (stackedFullDims.height / stackedFullDims.width);
+      setCropRect((prev) => {
+        let nw = prev.nw;
+        let nh = nw / targetRatio;
+        if (prev.ny + nh > 1) {
+          nh = 1 - prev.ny;
+          nw = nh * targetRatio;
+        }
+        return { ...prev, nw, nh };
+      });
+    },
+    [stackedFullDims]
+  );
+
+  const handleApplyCrop = useCallback(async () => {
+    if (!outputOpfsKey || !stackedFullDims || !workerRef.current) return;
+    cancelRef.current = false;
+    await workerRef.current.resetCancel();
+    const outKey = `cropped_${Date.now()}.tiff`;
+    const startedAt = performance.now();
+
+    const rectPx = {
+      x: Math.round(cropRect.nx * stackedFullDims.width),
+      y: Math.round(cropRect.ny * stackedFullDims.height),
+      width: Math.max(1, Math.round(cropRect.nw * stackedFullDims.width)),
+      height: Math.max(1, Math.round(cropRect.nh * stackedFullDims.height)),
+    };
+
+    try {
+      const res = await workerRef.current.cropTiffFullRes(
+        outputOpfsKey,
+        outKey,
+        rectPx,
+        Comlink.proxy((completedRows: number, totalRows: number, message: string) => {
+          const elapsed = (performance.now() - startedAt) / 1000;
+          const eta = completedRows > 0 ? (elapsed / completedRows) * (totalRows - completedRows) : null;
+          setProgress({
+            phase: 'stacking',
+            current: completedRows,
+            total: totalRows,
+            message,
+            etaSeconds: eta,
+            startedAt,
+          });
+        }),
+        cropRotationDeg
+      );
+
+      setOutputOpfsKey(res.outputOpfsKey);
+      setStackedFullDims({ width: res.width, height: res.height });
+      setStackedPreview({
+        label: `Cropped (${res.width}×${res.height})`,
+        width: res.preview.width,
+        height: res.preview.height,
+        rgbFloat: res.preview.rgbFloat,
+      });
+      setCropOpen(false);
+      setProgress({
+        phase: 'done',
+        current: 1,
+        total: 1,
+        message: `Cropped to ${res.width}×${res.height}`,
+        etaSeconds: null,
+        startedAt: null,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Crop failed';
+      if (msg === 'Cancelled') {
+        setProgress({
+          phase: 'cancelled',
+          current: 0,
+          total: 1,
+          message: 'Crop cancelled',
+          etaSeconds: null,
+          startedAt: null,
+        });
+      } else {
+        setErrorBanner(msg);
+      }
+    }
+  }, [outputOpfsKey, stackedFullDims, cropRect, cropRotationDeg]);
+
+  const handleResetCrop = useCallback(() => {
+    if (originalOutputOpfsKey && originalStackedPreview && stackedColorMeta) {
+      setOutputOpfsKey(originalOutputOpfsKey);
+      setStackedPreview(originalStackedPreview);
+      setStackedFullDims({
+        width: stackedColorMeta.width,
+        height: stackedColorMeta.height,
+      });
+    }
+    setCropAspect('free');
+    setCropRotationDeg(0);
+    setCropRect({ nx: 0.05, ny: 0.05, nw: 0.9, nh: 0.9 });
+  }, [originalOutputOpfsKey, originalStackedPreview, stackedColorMeta]);
+
+  const framePreview: PreviewBuffer | null =
+    selectedFrame?.preview && selectedFrame.metadata
+      ? {
+          label: `${selectedFrame.name} (${selectedFrame.metadata.width}×${selectedFrame.metadata.height})`,
+          width: selectedFrame.preview.width,
+          height: selectedFrame.preview.height,
+          rgbFloat: selectedFrame.preview.rgbFloat,
+        }
+      : null;
+
+  const canStack = frames.filter((f) => f.included && f.status === 'ready').length >= 2;
+
+  return (
+    <div className="app-shell">
+      <header className="toolbar">
+        <div className="toolbar-left">
+          <img
+            src="/favicon.svg"
+            alt={APP_NAME}
+            style={{ width: 24, height: 24, borderRadius: 6, display: 'block' }}
+          />
+          <span className="app-title">{APP_NAME}</span>
+        </div>
+
+        <div className="toolbar-actions">
+          <button
+            type="button"
+            className="btn"
+            disabled={isBusy}
+            title="Grant read/write permission to a folder on any drive for cache & output"
+            onClick={handleGrantFolderAccess}
+          >
+            <FolderOpen size={14} strokeWidth={1.5} />
+            {cacheFolderName ? `Cache: ${cacheFolderName}` : 'Cache Folder'}
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-icon"
+            title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          >
+            {theme === 'dark' ? (
+              <Sun size={15} strokeWidth={1.5} />
+            ) : (
+              <Moon size={15} strokeWidth={1.5} />
+            )}
+          </button>
+        </div>
+      </header>
+
+      {errorBanner && (
+        <div className="banner-error" role="alert">
+          <span>{errorBanner}</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            {errorBanner.includes('Grant Folder Access') && (
+              <button
+                type="button"
+                className="btn"
+                style={{ height: 24, padding: '0 10px', fontSize: 11 }}
+                onClick={handleGrantFolderAccess}
+              >
+                Grant Folder Access
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn"
+              style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+              onClick={() => setErrorBanner(null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      <main className="workspace">
+        <div className="desktop-only" style={{ display: 'flex', minHeight: 0 }}>
+          <FrameSidebar
+            frames={frames}
+            selectedFrameId={selectedFrameId}
+            isBusy={isBusy}
+            biasFiles={biasFiles}
+            darkFiles={darkFiles}
+            flatFiles={flatFiles}
+            onAddFiles={handleAddFiles}
+            onAddCalibrationFiles={handleAddCalibrationFiles}
+            onClearCalibrationFiles={handleClearCalibrationFiles}
+            onSelectFrame={(id) => {
+              setSelectedFrameId(id);
+              setViewMode('frame');
+            }}
+            onToggleInclude={handleToggleInclude}
+            onSetReference={handleSetReference}
+            onClearAll={handleClearAll}
+          />
+        </div>
+
+        <PreviewCanvas
+          framePreview={framePreview}
+          stackedPreview={bgOpen ? originalStackedPreview : stackedPreview}
+          skyLayerPreview={skyLayerPreview}
+          groundLayerPreview={groundLayerPreview}
+          stackedLayerView={stackedLayerView}
+          onChangeStackedLayerView={setStackedLayerView}
+          viewMode={viewMode}
+          autoStretch={settings.autoStretch}
+          removeLightPollution={settings.removeLightPollution}
+          skyMaskOverlay={
+            settings.freezeGround && skyMaskRef.current && skyMaskDimsRef.current
+              ? {
+                  active: true,
+                  showMask: showMaskOverlay,
+                  tool: maskTool,
+                  mask: skyMaskRef.current,
+                  maskWidth: skyMaskDimsRef.current.width,
+                  maskHeight: skyMaskDimsRef.current.height,
+                  maskVersion: skyMaskVersion,
+                  onBeginStroke: handleBeginMaskStroke,
+                  onPaintMask: handlePaintSkyMask,
+                  onApplyHorizonLine: handleApplyHorizonLine,
+                }
+              : undefined
+          }
+          bgOverlay={
+            bgOpen
+              ? {
+                  active: true,
+                  toolMode: bgToolMode,
+                  viewMode: bgViewMode,
+                  boxSizePx: bgConfig.boxSizePx,
+                  brushRadius: bgBrushRadius,
+                  boxes: bgBoxes,
+                  mask: bgMask,
+                  correctedRgb: bgCorrectedPreview,
+                  modelRgb: bgModelPreview,
+                  onClickAddOrRemoveBox: handleClickAddOrRemoveBgBox,
+                  onDragBox: handleDragBgBox,
+                  onPaintMask: handlePaintBgMask,
+                }
+              : undefined
+          }
+          cropOverlay={
+            cropOpen
+              ? {
+                  active: true,
+                  rect: cropRect,
+                  aspectPreset: cropAspect,
+                  rotationDeg: cropRotationDeg,
+                  onChangeRect: setCropRect,
+                }
+              : undefined
+          }
+          progress={progress}
+          onChangeViewMode={setViewMode}
+          onCancel={handleCancel}
+        />
+
+        <div className="desktop-only" style={{ display: 'flex', minHeight: 0 }}>
+          {bgOpen ? (
+            <BackgroundExtractionPanel
+              config={bgConfig}
+              toolMode={bgToolMode}
+              viewMode={bgViewMode}
+              brushRadius={bgBrushRadius}
+              activeSampleCount={bgBoxes.filter((b) => b.active).length}
+              totalSampleCount={bgBoxes.length}
+              isBusy={isBusy}
+              onChangeConfig={(patch) => setBgConfig((prev) => ({ ...prev, ...patch }))}
+              onChangeToolMode={setBgToolMode}
+              onChangeViewMode={setBgViewMode}
+              onChangeBrushRadius={setBgBrushRadius}
+              onRegenerateGrid={handleRegenerateBgGrid}
+              onClearMask={() => {
+                if (!originalStackedPreview) return;
+                const cleared = new Uint8Array(
+                  originalStackedPreview.width * originalStackedPreview.height
+                );
+                setBgMask(cleared);
+                setBgBoxes((prev) =>
+                  prev.map((b) => (b.rejectedReason === 'masked' ? { ...b, active: true, rejectedReason: undefined } : b))
+                );
+              }}
+              onApply={handleApplyBackgroundExtraction}
+              onReset={handleResetBackgroundExtraction}
+              onCancel={() => {
+                if (isBusy) handleCancel();
+                else setBgOpen(false);
+              }}
+            />
+          ) : cropOpen && stackedFullDims ? (
+            <CropPanel
+              imageWidth={stackedFullDims.width}
+              imageHeight={stackedFullDims.height}
+              cropRect={cropRect}
+              aspectPreset={cropAspect}
+              rotationDeg={cropRotationDeg}
+              isBusy={isBusy}
+              onChangeAspect={handleChangeCropAspect}
+              onChangeRotation={setCropRotationDeg}
+              onApply={handleApplyCrop}
+              onReset={handleResetCrop}
+              onCancel={() => {
+                if (isBusy) handleCancel();
+                else setCropOpen(false);
+              }}
+            />
+          ) : (
+            <SettingsPanel
+              settings={settings}
+              canStack={canStack}
+              isBusy={isBusy}
+              hasStackedResult={hasEditableImage}
+              maskTool={maskTool}
+              maskBrushSize={maskBrushSize}
+              showMaskOverlay={showMaskOverlay}
+              canUndoMask={skyMaskUndoRef.current.length > 0}
+              onChangeMaskTool={setMaskTool}
+              onChangeMaskBrushSize={setMaskBrushSize}
+              onToggleShowMaskOverlay={() => setShowMaskOverlay((v) => !v)}
+              onInvertMask={handleInvertMask}
+              onUndoMask={handleUndoMask}
+              onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
+              onOpenBackgroundExtraction={handleOpenBackgroundExtraction}
+              onOpenCrop={handleOpenCrop}
+              onExport={handleExport}
+              onStartStack={handleStartStack}
+            />
+          )}
+        </div>
+      </main>
+
+      <MobileBottomNav
+        activeTab={mobileTab}
+        canStack={canStack}
+        isBusy={isBusy}
+        frameCount={frames.length}
+        onSelectTab={(tab) => {
+          if (tab === 'mask' && !settings.freezeGround) {
+            setSettings((prev) => ({ ...prev, freezeGround: true }));
+            setViewMode('frame');
+          }
+          setMobileTab((prev) => (prev === tab ? null : tab));
+        }}
+        onStartStack={() => {
+          setMobileTab(null);
+          handleStartStack();
+        }}
+      />
+
+      <DraggableBottomSheet open={mobileTab !== null} onClose={() => setMobileTab(null)}>
+        {mobileTab === 'frames' && (
+          <FrameSidebar
+            frames={frames}
+            selectedFrameId={selectedFrameId}
+            isBusy={isBusy}
+            biasFiles={biasFiles}
+            darkFiles={darkFiles}
+            flatFiles={flatFiles}
+            onAddFiles={handleAddFiles}
+            onAddCalibrationFiles={handleAddCalibrationFiles}
+            onClearCalibrationFiles={handleClearCalibrationFiles}
+            onSelectFrame={(id) => {
+              setSelectedFrameId(id);
+              setViewMode('frame');
+              setMobileTab(null);
+            }}
+            onToggleInclude={handleToggleInclude}
+            onSetReference={handleSetReference}
+            onClearAll={handleClearAll}
+          />
+        )}
+
+        {mobileTab === 'settings' &&
+          (bgOpen ? (
+            <BackgroundExtractionPanel
+              config={bgConfig}
+              toolMode={bgToolMode}
+              viewMode={bgViewMode}
+              brushRadius={bgBrushRadius}
+              activeSampleCount={bgBoxes.filter((b) => b.active).length}
+              totalSampleCount={bgBoxes.length}
+              isBusy={isBusy}
+              onChangeConfig={(patch) => setBgConfig((prev) => ({ ...prev, ...patch }))}
+              onChangeToolMode={setBgToolMode}
+              onChangeViewMode={setBgViewMode}
+              onChangeBrushRadius={setBgBrushRadius}
+              onRegenerateGrid={handleRegenerateBgGrid}
+              onClearMask={() => {
+                if (!originalStackedPreview) return;
+                const cleared = new Uint8Array(
+                  originalStackedPreview.width * originalStackedPreview.height
+                );
+                setBgMask(cleared);
+                setBgBoxes((prev) =>
+                  prev.map((b) => (b.rejectedReason === 'masked' ? { ...b, active: true, rejectedReason: undefined } : b))
+                );
+              }}
+              onApply={() => {
+                setMobileTab(null);
+                handleApplyBackgroundExtraction();
+              }}
+              onReset={handleResetBackgroundExtraction}
+              onCancel={() => {
+                if (isBusy) handleCancel();
+                else setBgOpen(false);
+                setMobileTab(null);
+              }}
+            />
+          ) : cropOpen && stackedFullDims ? (
+            <CropPanel
+              imageWidth={stackedFullDims.width}
+              imageHeight={stackedFullDims.height}
+              cropRect={cropRect}
+              aspectPreset={cropAspect}
+              rotationDeg={cropRotationDeg}
+              isBusy={isBusy}
+              onChangeAspect={handleChangeCropAspect}
+              onChangeRotation={setCropRotationDeg}
+              onApply={() => {
+                setMobileTab(null);
+                handleApplyCrop();
+              }}
+              onReset={handleResetCrop}
+              onCancel={() => {
+                if (isBusy) handleCancel();
+                else setCropOpen(false);
+                setMobileTab(null);
+              }}
+            />
+          ) : (
+            <SettingsPanel
+              settings={settings}
+              canStack={canStack}
+              isBusy={isBusy}
+              hasStackedResult={hasEditableImage}
+              maskTool={maskTool}
+              maskBrushSize={maskBrushSize}
+              showMaskOverlay={showMaskOverlay}
+              canUndoMask={skyMaskUndoRef.current.length > 0}
+              onChangeMaskTool={setMaskTool}
+              onChangeMaskBrushSize={setMaskBrushSize}
+              onToggleShowMaskOverlay={() => setShowMaskOverlay((v) => !v)}
+              onInvertMask={handleInvertMask}
+              onUndoMask={handleUndoMask}
+              onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
+              onOpenBackgroundExtraction={() => {
+                setMobileTab(null);
+                handleOpenBackgroundExtraction();
+              }}
+              onOpenCrop={() => {
+                setMobileTab(null);
+                handleOpenCrop();
+              }}
+              onExport={handleExport}
+              onStartStack={() => {
+                setMobileTab(null);
+                handleStartStack();
+              }}
+            />
+          ))}
+
+        {mobileTab === 'mask' && (
+          <aside className="panel" aria-label="Sky Mask Tools">
+            <div className="panel-header">
+              <span className="panel-title">Sky Mask (Freeze Ground)</span>
+            </div>
+            <div className="panel-body">
+              <div className="toggle-row">
+                <span className="toggle-label">Freeze Ground</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.freezeGround}
+                  className={`toggle-switch ${settings.freezeGround ? 'on' : ''}`}
+                  onClick={() => setSettings((p) => ({ ...p, freezeGround: !p.freezeGround }))}
+                >
+                  <span className="toggle-thumb" />
+                </button>
+              </div>
+              <div className="segmented" style={{ marginTop: 10, marginBottom: 12 }}>
+                {(['paint', 'erase', 'horizon'] as const).map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    className={`segmented-item ${maskTool === t ? 'active' : ''}`}
+                    onClick={() => {
+                      setMaskTool(t);
+                      setViewMode('frame');
+                    }}
+                  >
+                    {t === 'paint' ? 'Paint Sky' : t === 'erase' ? 'Erase' : 'Horizon'}
+                  </button>
+                ))}
+              </div>
+              <div className="number-row">
+                <span className="toggle-label">Brush Size ({maskBrushSize}px)</span>
+              </div>
+              <input
+                type="range"
+                min={10}
+                max={300}
+                step={5}
+                value={maskBrushSize}
+                onChange={(e) => setMaskBrushSize(Number(e.target.value))}
+                style={{ width: '100%', accentColor: 'var(--accent)', marginBottom: 12 }}
+              />
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button type="button" className="btn" style={{ flex: 1 }} onClick={handleInvertMask}>
+                  Invert
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ flex: 1 }}
+                  disabled={skyMaskUndoRef.current.length === 0}
+                  onClick={handleUndoMask}
+                >
+                  Undo
+                </button>
+              </div>
+            </div>
+          </aside>
+        )}
+
+        {mobileTab === 'export' && (
+          <aside className="panel" aria-label="Export and Tools">
+            <div className="panel-header">
+              <span className="panel-title">Tools & Export</span>
+            </div>
+            <div className="panel-body">
+              <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ flex: 1 }}
+                  disabled={isBusy || !hasEditableImage}
+                  onClick={() => {
+                    setMobileTab(null);
+                    handleOpenBackgroundExtraction();
+                  }}
+                >
+                  Background…
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ flex: 1 }}
+                  disabled={isBusy || !hasEditableImage}
+                  onClick={() => {
+                    setMobileTab(null);
+                    handleOpenCrop();
+                  }}
+                >
+                  Crop / Rotate…
+                </button>
+              </div>
+              <div className="toggle-row">
+                <span className="toggle-label">Remove Light Pollution</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.exportApplyBackgroundExtraction}
+                  className={`toggle-switch ${settings.exportApplyBackgroundExtraction ? 'on' : ''}`}
+                  onClick={() =>
+                    setSettings((p) => ({
+                      ...p,
+                      exportApplyBackgroundExtraction: !p.exportApplyBackgroundExtraction,
+                    }))
+                  }
+                >
+                  <span className="toggle-thumb" />
+                </button>
+              </div>
+              <div className="toggle-row">
+                <span className="toggle-label">Apply Auto-Stretch</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.exportApplyStretch}
+                  className={`toggle-switch ${settings.exportApplyStretch ? 'on' : ''}`}
+                  onClick={() =>
+                    setSettings((p) => ({ ...p, exportApplyStretch: !p.exportApplyStretch }))
+                  }
+                >
+                  <span className="toggle-thumb" />
+                </button>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ marginTop: 16 }}
+                disabled={!hasEditableImage || isBusy}
+                onClick={handleExport}
+              >
+                Export 16-bit TIFF
+              </button>
+            </div>
+          </aside>
+        )}
+      </DraggableBottomSheet>
+    </div>
+  );
+}
+
+export default App;
