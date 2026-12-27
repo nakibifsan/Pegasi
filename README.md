@@ -1,4 +1,4 @@
-# SkyFOV Stack
+# SkyFOV Stacker
 
 **Astrophotography stacking in your browser. No installs, no uploads.**
 
