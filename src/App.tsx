@@ -1100,7 +1100,9 @@ export function App() {
             startedAt,
           });
         }),
-        cropRotationDeg
+        settings.freezeGround && skyMaskRef.current
+          ? { skyMask: skyMaskRef.current, featherPx: settings.maskFeatherPx }
+          : undefined
       );
 
       setOutputOpfsKey(res.outputOpfsKey);
@@ -1134,7 +1136,7 @@ export function App() {
         setErrorBanner(msg);
       }
     }
-  }, [originalOutputOpfsKey, bgBoxes, bgConfig]);
+  }, [originalOutputOpfsKey, bgBoxes, bgConfig, settings.freezeGround, settings.maskFeatherPx]);
 
   const handleResetBackgroundExtraction = useCallback(() => {
     if (originalOutputOpfsKey && originalStackedPreview) {
