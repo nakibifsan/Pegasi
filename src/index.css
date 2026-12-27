@@ -782,3 +782,9 @@ select {
   from { opacity: 0; }
   to { opacity: 1; }
 }
+
+/* Side panels always fill their grid column, whatever their content */
+.workspace > .desktop-only > * {
+  flex: 1;
+  min-width: 0;
+}
