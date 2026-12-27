@@ -8,7 +8,7 @@ Live: https://stack.skyfov.space
 
 ## Features
 
-- Import TIFF (8/16-bit), JPG and PNG
+- Import RAW, TIFF (8/16-bit), JPG and PNG
 - Automatic star detection and alignment
 - Stacking methods: average, median, kappa-sigma clipping
 - Dark, flat and bias calibration
