@@ -1,32 +1,62 @@
-# React + TypeScript + Vite
+# SkyFOV Stack
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+**Astrophotography stacking in your browser. No installs, no uploads.**
 
-Currently, two official plugins are available:
+SkyFOV Stack aligns and combines multiple night-sky exposures to reduce noise and reveal faint detail. All processing happens on your own device: your photos are never sent to a server.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+Live: https://stack.skyfov.space
 
-## React Compiler
+## Features
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+- Import TIFF (8/16-bit), JPG and PNG
+- Automatic star detection and alignment
+- Stacking methods: average, median, kappa-sigma clipping
+- Dark, flat and bias calibration
+- Freeze Ground for landscape astrophotos shot on a fixed tripod
+- Background extraction to remove light pollution gradients and vignetting
+- Strip-based processing designed for 100+ frames
+- 16-bit TIFF export
+- Mobile-friendly, Apple-style interface
 
-## Expanding the Oxlint configuration
+### Planned
 
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
+- RAW support (NEF, CR2, ARW)
 
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+## How to use
+
+1. Add your light frames (and darks, flats and bias frames if you have them).
+2. Pick a reference frame and exclude any bad frames.
+3. Optional: turn on Freeze Ground and paint the sky area.
+4. Choose a stacking method and press **Stack**.
+5. Optional: run Background Extraction.
+6. Export the result.
+
+## Tips
+
+- A desktop browser is recommended for large stacks. Phones have limited memory.
+- Keep enough free disk space, as temporary data is cached in the browser.
+- For Freeze Ground, do not move the tripod between frames.
+- For wide Milky Way shots, start background extraction with polynomial degree 1.
+
+## Tech stack
+
+React, TypeScript, Vite, Web Workers (Comlink), Origin Private File System, Cloudflare Pages.
+
+## Run locally
+
+```bash
+git clone <your-repo-url>
+cd <your-repo-folder>
+npm install
+npm run dev
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+Build for production with `npm run build`.
+
+## Contributing
+
+Bug reports and pull requests are welcome. When reporting a problem, include your browser, device, image size and number of frames.
+
+## License
+
+Add your chosen license here.
