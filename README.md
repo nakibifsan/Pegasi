@@ -1,4 +1,4 @@
-# SkyFOV Stacker
+# Pegasi
 
 **Astrophotography stacking in your browser. No installs, no uploads.**
 
