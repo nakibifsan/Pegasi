@@ -15,7 +15,9 @@ interface FrameSidebarProps {
   onSelectFrame: (id: string) => void;
   onToggleInclude: (id: string) => void;
   onSetReference: (id: string) => void;
+  onRemoveFrame: (id: string) => void;
   onClearAll: () => void;
+  onClose?: () => void;
 }
 
 export const FrameSidebar: React.FC<FrameSidebarProps> = ({
@@ -31,7 +33,9 @@ export const FrameSidebar: React.FC<FrameSidebarProps> = ({
   onSelectFrame,
   onToggleInclude,
   onSetReference,
+  onRemoveFrame,
   onClearAll,
+  onClose,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const biasInputRef = useRef<HTMLInputElement>(null);
@@ -55,17 +59,30 @@ export const FrameSidebar: React.FC<FrameSidebarProps> = ({
         <span className="panel-title">
           Frames {frames.length > 0 ? `(${includedCount}/${frames.length})` : ''}
         </span>
-        {frames.length > 0 && (
-          <button
-            className="btn btn-icon"
-            title="Clear all frames"
-            disabled={isBusy}
-            onClick={onClearAll}
-            style={{ width: 26, height: 26 }}
-          >
-            <Trash2 size={14} strokeWidth={1.5} />
-          </button>
-        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          {frames.length > 0 && (
+            <button
+              className="btn btn-icon"
+              title="Clear all frames"
+              disabled={isBusy}
+              onClick={onClearAll}
+              style={{ width: 26, height: 26 }}
+            >
+              <Trash2 size={14} strokeWidth={1.5} />
+            </button>
+          )}
+          {onClose && (
+            <button
+              type="button"
+              className="btn btn-icon"
+              title="Close panel ([)"
+              onClick={onClose}
+              style={{ width: 26, height: 26 }}
+            >
+              <X size={14} strokeWidth={1.6} />
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="panel-body">
@@ -171,32 +188,64 @@ export const FrameSidebar: React.FC<FrameSidebarProps> = ({
                   </div>
                 </div>
 
-                {frame.isReference ? (
-                  <span className="ref-badge" title="Reference frame">
-                    <Star size={10} strokeWidth={2} fill="currentColor" />
-                    REF
-                  </span>
-                ) : (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                  {frame.isReference ? (
+                    <span className="ref-badge" title="Reference frame">
+                      <Star size={10} strokeWidth={2} fill="currentColor" />
+                      REF
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      title="Set as reference frame"
+                      disabled={isBusy}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSetReference(frame.id);
+                      }}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        minWidth: 30,
+                        minHeight: 30,
+                        padding: 4,
+                        cursor: isBusy ? 'not-allowed' : 'pointer',
+                        color: 'var(--text-tertiary)',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        borderRadius: 999,
+                      }}
+                    >
+                      <Star size={14} strokeWidth={1.5} />
+                    </button>
+                  )}
+
                   <button
                     type="button"
-                    title="Set as reference frame"
+                    title="Remove frame"
                     disabled={isBusy}
                     onClick={(e) => {
                       e.stopPropagation();
-                      onSetReference(frame.id);
+                      onRemoveFrame(frame.id);
                     }}
                     style={{
                       background: 'none',
                       border: 'none',
+                      minWidth: 30,
+                      minHeight: 30,
                       padding: 4,
                       cursor: isBusy ? 'not-allowed' : 'pointer',
                       color: 'var(--text-tertiary)',
-                      display: 'flex',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      borderRadius: 999,
                     }}
                   >
-                    <Star size={14} strokeWidth={1.5} />
+                    <X size={14} strokeWidth={1.6} />
                   </button>
-                )}
+                </div>
               </div>
             );
           })}

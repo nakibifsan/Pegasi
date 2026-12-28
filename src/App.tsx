@@ -1,6 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type PointerEvent } from 'react';
 import * as Comlink from 'comlink';
-import { FolderOpen, Moon, Sun } from 'lucide-react';
+import { AnimatePresence, motion } from 'framer-motion';
+import {
+  FolderOpen,
+  Moon,
+  PanelLeftOpen,
+  PanelRightOpen,
+  Sun,
+  Undo2,
+} from 'lucide-react';
 import { APP_NAME, DEFAULT_STRIP_HEIGHT, MAX_ALIGNMENT_STARS } from './config/app';
 import { IDENTITY_TRANSFORM } from './core/astro/alignment';
 import {
@@ -31,12 +39,9 @@ import {
   type CropAspectPreset,
   type NormalizedCropRect,
 } from './components/CropPanel';
-import {
-  DraggableBottomSheet,
-  MobileBottomNav,
-  type MobileTab,
-} from './components/MobileBottomSheet';
+import { MobileBottomNav, type MobileTab } from './components/MobileBottomSheet';
 import { FrameSidebar } from './components/FrameSidebar';
+import { SPRING_GENTLE } from './components/LiquidUI';
 import {
   PreviewCanvas,
   type PreviewBuffer,
@@ -83,8 +88,8 @@ export function App() {
   const [bgOpen, setBgOpen] = useState(false);
   const [bgConfig, setBgConfig] = useState<BackgroundExtractionConfig>({
     modelType: 'polynomial',
-    polyDegree: 1,
-    rbfSmoothing: 0.15,
+    polyDegree: 4,
+    rbfSmoothing: 0.4,
     correctionMode: 'subtract',
     samplesPerRow: 12,
     boxSizePx: 20,
@@ -108,7 +113,21 @@ export function App() {
   const [cropAspect, setCropAspect] = useState<CropAspectPreset>('free');
   const [cropRotationDeg, setCropRotationDeg] = useState(0);
   const [stackedFullDims, setStackedFullDims] = useState<{ width: number; height: number } | null>(null);
-  const [mobileTab, setMobileTab] = useState<MobileTab | null>(null);
+  const [editHistory, setEditHistory] = useState<
+    Array<{
+      opfsKey: string;
+      preview: PreviewBuffer;
+      dims: { width: number; height: number };
+    }>
+  >([]);
+  const [mobileTab, setMobileTab] = useState<MobileTab>('settings');
+
+  // Desktop collapsible & resizable side panels
+  const [leftOpen, setLeftOpen] = useState(true);
+  const [rightOpen, setRightOpen] = useState(true);
+  const [leftWidth, setLeftWidth] = useState(288);
+  const [rightWidth, setRightWidth] = useState(296);
+  const resizeRef = useRef<{ side: 'left' | 'right'; startX: number; startW: number } | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [cacheFolderName, setCacheFolderName] = useState<string | null>(null);
   const [progress, setProgress] = useState<ProgressState>(INITIAL_PROGRESS);
@@ -118,11 +137,12 @@ export function App() {
     stackMethod: 'average',
     kappa: 2.5,
     kappaIterations: 5,
-    distortionCorrection: 'none',
+    distortionCorrection: 'complex',
     freezeGround: false,
     groundMode: 'stack',
     maskFeatherPx: 12,
     autoStretch: true,
+    stretchIntensity: 0.2,
     removeLightPollution: false,
     exportApplyBackgroundExtraction: false,
     exportApplyStretch: false,
@@ -406,6 +426,7 @@ export function App() {
     setStackedLayerView('blended');
     setOriginalOutputOpfsKey(null);
     setOutputOpfsKey(null);
+    setEditHistory([]);
     skyMaskRef.current = null;
     skyMaskDimsRef.current = null;
     skyMaskUndoRef.current = [];
@@ -454,6 +475,18 @@ export function App() {
         included: f.id === id ? true : f.included,
       }))
     );
+  }, []);
+
+  const handleRemoveFrame = useCallback((id: string) => {
+    starsMapRef.current.delete(id);
+    setFrames((prev) => {
+      const remaining = prev.filter((f) => f.id !== id);
+      if (remaining.length > 0 && !remaining.some((f) => f.isReference)) {
+        remaining[0] = { ...remaining[0], isReference: true };
+      }
+      return remaining;
+    });
+    setSelectedFrameId((prevSel) => (prevSel === id ? null : prevSel));
   }, []);
 
   const handleStartStack = useCallback(async () => {
@@ -695,6 +728,7 @@ export function App() {
       setOutputOpfsKey(result.outputOpfsKey);
       setOriginalStackedPreview(previewBuf);
       setStackedPreview(previewBuf);
+      setEditHistory([]);
       setSkyLayerPreview(
         result.skyPreview
           ? {
@@ -1105,6 +1139,13 @@ export function App() {
           : undefined
       );
 
+      if (outputOpfsKey && stackedPreview && stackedFullDims) {
+        setEditHistory((prev) => [
+          ...prev.slice(-9),
+          { opfsKey: outputOpfsKey, preview: stackedPreview, dims: stackedFullDims },
+        ]);
+      }
+
       setOutputOpfsKey(res.outputOpfsKey);
       setStackedPreview({
         label: `Background Extracted (${res.width}×${res.height})`,
@@ -1136,7 +1177,7 @@ export function App() {
         setErrorBanner(msg);
       }
     }
-  }, [originalOutputOpfsKey, bgBoxes, bgConfig, settings.freezeGround, settings.maskFeatherPx]);
+  }, [originalOutputOpfsKey, bgBoxes, bgConfig]);
 
   const handleResetBackgroundExtraction = useCallback(() => {
     if (originalOutputOpfsKey && originalStackedPreview) {
@@ -1222,6 +1263,13 @@ export function App() {
         cropRotationDeg
       );
 
+      if (outputOpfsKey && stackedPreview && stackedFullDims) {
+        setEditHistory((prev) => [
+          ...prev.slice(-9),
+          { opfsKey: outputOpfsKey, preview: stackedPreview, dims: stackedFullDims },
+        ]);
+      }
+
       setOutputOpfsKey(res.outputOpfsKey);
       setStackedFullDims({ width: res.width, height: res.height });
       setStackedPreview({
@@ -1282,44 +1330,171 @@ export function App() {
 
   const canStack = frames.filter((f) => f.included && f.status === 'ready').length >= 2;
 
+  // Guided flow step calculation: 0 = Add photos, 1 = Stack, 2 = Edit, 3 = Export
+  const flowStep =
+    outputOpfsKey && (bgOpen || cropOpen || stackedPreview)
+      ? outputOpfsKey
+        ? 2
+        : 3
+      : canStack
+      ? 1
+      : 0;
+
+  const handleUndoEdit = useCallback(() => {
+    setEditHistory((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      setOutputOpfsKey(last.opfsKey);
+      setStackedPreview(last.preview);
+      setStackedFullDims(last.dims);
+      setViewMode('stacked');
+      return prev.slice(0, -1);
+    });
+  }, []);
+
+  // Global keyboard shortcuts ([ left panel, ] right panel, Ctrl/Cmd+E export, Ctrl/Cmd+Z undo)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
+      if (e.key === '[') {
+        setLeftOpen((v) => !v);
+      } else if (e.key === ']') {
+        setRightOpen((v) => !v);
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'e') {
+        e.preventDefault();
+        if (hasEditableImage && !isBusy) handleExport();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        if (editHistory.length > 0 && !isBusy) {
+          e.preventDefault();
+          handleUndoEdit();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [hasEditableImage, isBusy, handleExport, editHistory.length, handleUndoEdit]);
+
+  const startResize = (side: 'left' | 'right') => (e: PointerEvent<HTMLDivElement>) => {
+    resizeRef.current = {
+      side,
+      startX: e.clientX,
+      startW: side === 'left' ? leftWidth : rightWidth,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const onResizeMove = (e: PointerEvent<HTMLDivElement>) => {
+    if (!resizeRef.current) return;
+    const dx = e.clientX - resizeRef.current.startX;
+    if (resizeRef.current.side === 'left') {
+      setLeftWidth(Math.max(220, Math.min(420, resizeRef.current.startW + dx)));
+    } else {
+      setRightWidth(Math.max(240, Math.min(420, resizeRef.current.startW - dx)));
+    }
+  };
+
+  const endResize = () => {
+    resizeRef.current = null;
+  };
+
   return (
     <div className="app-shell">
-      <header className="toolbar">
-        <div className="toolbar-left">
-          <img
-            src="/favicon.svg"
-            alt={APP_NAME}
-            style={{ width: 24, height: 24, borderRadius: 6, display: 'block' }}
-          />
-          <span className="app-title">{APP_NAME}</span>
-        </div>
-
-        <div className="toolbar-actions">
-          <button
-            type="button"
-            className="btn"
-            disabled={isBusy}
-            title="Grant read/write permission to a folder on any drive for cache & output"
-            onClick={handleGrantFolderAccess}
-          >
-            <FolderOpen size={14} strokeWidth={1.5} />
-            {cacheFolderName ? `Cache: ${cacheFolderName}` : 'Cache Folder'}
-          </button>
-
-          <button
-            type="button"
-            className="btn btn-icon"
-            title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-          >
-            {theme === 'dark' ? (
-              <Sun size={15} strokeWidth={1.5} />
-            ) : (
-              <Moon size={15} strokeWidth={1.5} />
+      <div className="toolbar-wrap">
+        <header className="toolbar">
+          <div className="toolbar-left">
+            {!leftOpen && (
+              <button
+                type="button"
+                className="btn btn-icon desktop-only"
+                title="Expand Frames panel ([)"
+                onClick={() => setLeftOpen(true)}
+              >
+                <PanelLeftOpen size={15} strokeWidth={1.6} />
+              </button>
             )}
-          </button>
-        </div>
-      </header>
+            <img
+              src="/favicon.svg"
+              alt={APP_NAME}
+              style={{ width: 24, height: 24, borderRadius: 7, display: 'block' }}
+            />
+            <span className="app-title">{APP_NAME}</span>
+          </div>
+
+          <div className="flow-stepper" aria-label="Workflow steps">
+            {[
+              { id: 0, label: 'Add photos' },
+              { id: 1, label: 'Stack' },
+              { id: 2, label: 'Edit' },
+              { id: 3, label: 'Export' },
+            ].map((step, idx) => (
+              <Fragment key={step.id}>
+                {idx > 0 && <span className="flow-sep">›</span>}
+                <span
+                  className={`flow-step ${
+                    flowStep === step.id ? 'active' : flowStep > step.id ? 'done' : ''
+                  }`}
+                >
+                  {step.label}
+                </span>
+              </Fragment>
+            ))}
+          </div>
+
+          <div className="toolbar-actions">
+            <button
+              type="button"
+              className="btn btn-icon"
+              disabled={editHistory.length === 0 || isBusy}
+              title="Undo last edit (Ctrl/Cmd+Z)"
+              onClick={handleUndoEdit}
+            >
+              <Undo2 size={15} strokeWidth={1.6} />
+            </button>
+
+            <button
+              type="button"
+              className="btn"
+              disabled={isBusy}
+              title="Grant read/write permission to a folder on any drive for cache & output"
+              onClick={handleGrantFolderAccess}
+            >
+              <FolderOpen size={14} strokeWidth={1.5} />
+              <span className="desktop-only">
+                {cacheFolderName ? `Cache: ${cacheFolderName}` : 'Cache Folder'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-icon"
+              title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            >
+              {theme === 'dark' ? (
+                <Sun size={15} strokeWidth={1.5} />
+              ) : (
+                <Moon size={15} strokeWidth={1.5} />
+              )}
+            </button>
+
+            {!rightOpen && (
+              <button
+                type="button"
+                className="btn btn-icon desktop-only"
+                title="Expand Settings panel (])"
+                onClick={() => setRightOpen(true)}
+              >
+                <PanelRightOpen size={15} strokeWidth={1.6} />
+              </button>
+            )}
+          </div>
+        </header>
+      </div>
 
       {errorBanner && (
         <div className="banner-error" role="alert">
@@ -1348,26 +1523,50 @@ export function App() {
       )}
 
       <main className="workspace">
-        <div className="desktop-only" style={{ display: 'flex', minHeight: 0 }}>
-          <FrameSidebar
-            frames={frames}
-            selectedFrameId={selectedFrameId}
-            isBusy={isBusy}
-            biasFiles={biasFiles}
-            darkFiles={darkFiles}
-            flatFiles={flatFiles}
-            onAddFiles={handleAddFiles}
-            onAddCalibrationFiles={handleAddCalibrationFiles}
-            onClearCalibrationFiles={handleClearCalibrationFiles}
-            onSelectFrame={(id) => {
-              setSelectedFrameId(id);
-              setViewMode('frame');
-            }}
-            onToggleInclude={handleToggleInclude}
-            onSetReference={handleSetReference}
-            onClearAll={handleClearAll}
+        <AnimatePresence initial={false}>
+          {leftOpen && (
+            <motion.div
+              key="left-panel"
+              className="side-column desktop-only"
+              initial={{ opacity: 0, x: -16 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -16 }}
+              transition={SPRING_GENTLE}
+              style={{ width: leftWidth }}
+            >
+              <FrameSidebar
+                frames={frames}
+                selectedFrameId={selectedFrameId}
+                isBusy={isBusy}
+                biasFiles={biasFiles}
+                darkFiles={darkFiles}
+                flatFiles={flatFiles}
+                onAddFiles={handleAddFiles}
+                onAddCalibrationFiles={handleAddCalibrationFiles}
+                onClearCalibrationFiles={handleClearCalibrationFiles}
+                onSelectFrame={(id) => {
+                  setSelectedFrameId(id);
+                  setViewMode('frame');
+                }}
+                onToggleInclude={handleToggleInclude}
+                onSetReference={handleSetReference}
+                onRemoveFrame={handleRemoveFrame}
+                onClearAll={handleClearAll}
+                onClose={() => setLeftOpen(false)}
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {leftOpen && (
+          <div
+            className="resize-handle desktop-only"
+            title="Drag to resize Frames panel"
+            onPointerDown={startResize('left')}
+            onPointerMove={onResizeMove}
+            onPointerUp={endResize}
           />
-        </div>
+        )}
 
         <PreviewCanvas
           framePreview={framePreview}
@@ -1378,6 +1577,7 @@ export function App() {
           onChangeStackedLayerView={setStackedLayerView}
           viewMode={viewMode}
           autoStretch={settings.autoStretch}
+          stretchIntensity={settings.stretchIntensity}
           removeLightPollution={settings.removeLightPollution}
           skyMaskOverlay={
             settings.freezeGround && skyMaskRef.current && skyMaskDimsRef.current
@@ -1429,8 +1629,28 @@ export function App() {
           onCancel={handleCancel}
         />
 
-        <div className="desktop-only" style={{ display: 'flex', minHeight: 0 }}>
-          {bgOpen ? (
+        {rightOpen && (
+          <div
+            className="resize-handle desktop-only"
+            title="Drag to resize Settings panel"
+            onPointerDown={startResize('right')}
+            onPointerMove={onResizeMove}
+            onPointerUp={endResize}
+          />
+        )}
+
+        <AnimatePresence initial={false}>
+          {rightOpen && (
+            <motion.div
+              key="right-panel"
+              className="side-column desktop-only"
+              initial={{ opacity: 0, x: 16 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: 16 }}
+              transition={SPRING_GENTLE}
+              style={{ width: rightWidth }}
+            >
+              {bgOpen ? (
             <BackgroundExtractionPanel
               config={bgConfig}
               toolMode={bgToolMode}
@@ -1498,54 +1718,66 @@ export function App() {
               onOpenCrop={handleOpenCrop}
               onExport={handleExport}
               onStartStack={handleStartStack}
+              onClose={() => setRightOpen(false)}
             />
           )}
-        </div>
-      </main>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-      <MobileBottomNav
-        activeTab={mobileTab}
-        canStack={canStack}
-        isBusy={isBusy}
-        frameCount={frames.length}
-        onSelectTab={(tab) => {
-          if (tab === 'mask' && !settings.freezeGround) {
-            setSettings((prev) => ({ ...prev, freezeGround: true }));
-            setViewMode('frame');
-          }
-          setMobileTab((prev) => (prev === tab ? null : tab));
-        }}
-        onStartStack={() => {
-          setMobileTab(null);
-          handleStartStack();
-        }}
-      />
+        <div className="mobile-docked-panel mobile-only">
+          {mobileTab === 'frames' && (
+            <FrameSidebar
+              frames={frames}
+              selectedFrameId={selectedFrameId}
+              isBusy={isBusy}
+              biasFiles={biasFiles}
+              darkFiles={darkFiles}
+              flatFiles={flatFiles}
+              onAddFiles={handleAddFiles}
+              onAddCalibrationFiles={handleAddCalibrationFiles}
+              onClearCalibrationFiles={handleClearCalibrationFiles}
+              onSelectFrame={(id) => {
+                setSelectedFrameId(id);
+                setViewMode('frame');
+              }}
+              onToggleInclude={handleToggleInclude}
+              onSetReference={handleSetReference}
+              onRemoveFrame={handleRemoveFrame}
+              onClearAll={handleClearAll}
+            />
+          )}
 
-      <DraggableBottomSheet open={mobileTab !== null} onClose={() => setMobileTab(null)}>
-        {mobileTab === 'frames' && (
-          <FrameSidebar
-            frames={frames}
-            selectedFrameId={selectedFrameId}
-            isBusy={isBusy}
-            biasFiles={biasFiles}
-            darkFiles={darkFiles}
-            flatFiles={flatFiles}
-            onAddFiles={handleAddFiles}
-            onAddCalibrationFiles={handleAddCalibrationFiles}
-            onClearCalibrationFiles={handleClearCalibrationFiles}
-            onSelectFrame={(id) => {
-              setSelectedFrameId(id);
-              setViewMode('frame');
-              setMobileTab(null);
-            }}
-            onToggleInclude={handleToggleInclude}
-            onSetReference={handleSetReference}
-            onClearAll={handleClearAll}
-          />
-        )}
+          {mobileTab === 'settings' && (
+            <SettingsPanel
+              settings={settings}
+              canStack={canStack}
+              isBusy={isBusy}
+              hasStackedResult={hasEditableImage}
+              maskTool={maskTool}
+              maskBrushSize={maskBrushSize}
+              showMaskOverlay={showMaskOverlay}
+              canUndoMask={skyMaskUndoRef.current.length > 0}
+              onChangeMaskTool={setMaskTool}
+              onChangeMaskBrushSize={setMaskBrushSize}
+              onToggleShowMaskOverlay={() => setShowMaskOverlay((v) => !v)}
+              onInvertMask={handleInvertMask}
+              onUndoMask={handleUndoMask}
+              onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
+              onOpenBackgroundExtraction={() => {
+                handleOpenBackgroundExtraction();
+                setMobileTab('bg');
+              }}
+              onOpenCrop={() => {
+                handleOpenCrop();
+                setMobileTab('crop');
+              }}
+              onExport={handleExport}
+              onStartStack={handleStartStack}
+            />
+          )}
 
-        {mobileTab === 'settings' &&
-          (bgOpen ? (
+          {mobileTab === 'bg' && bgOpen && (
             <BackgroundExtractionPanel
               config={bgConfig}
               toolMode={bgToolMode}
@@ -1566,21 +1798,27 @@ export function App() {
                 );
                 setBgMask(cleared);
                 setBgBoxes((prev) =>
-                  prev.map((b) => (b.rejectedReason === 'masked' ? { ...b, active: true, rejectedReason: undefined } : b))
+                  prev.map((b) =>
+                    b.rejectedReason === 'masked'
+                      ? { ...b, active: true, rejectedReason: undefined }
+                      : b
+                  )
                 );
               }}
               onApply={() => {
-                setMobileTab(null);
                 handleApplyBackgroundExtraction();
+                setMobileTab('settings');
               }}
               onReset={handleResetBackgroundExtraction}
               onCancel={() => {
                 if (isBusy) handleCancel();
                 else setBgOpen(false);
-                setMobileTab(null);
+                setMobileTab('settings');
               }}
             />
-          ) : cropOpen && stackedFullDims ? (
+          )}
+
+          {mobileTab === 'crop' && cropOpen && stackedFullDims && (
             <CropPanel
               imageWidth={stackedFullDims.width}
               imageHeight={stackedFullDims.height}
@@ -1591,187 +1829,93 @@ export function App() {
               onChangeAspect={handleChangeCropAspect}
               onChangeRotation={setCropRotationDeg}
               onApply={() => {
-                setMobileTab(null);
                 handleApplyCrop();
+                setMobileTab('settings');
               }}
               onReset={handleResetCrop}
               onCancel={() => {
                 if (isBusy) handleCancel();
                 else setCropOpen(false);
-                setMobileTab(null);
+                setMobileTab('settings');
               }}
             />
-          ) : (
-            <SettingsPanel
-              settings={settings}
-              canStack={canStack}
-              isBusy={isBusy}
-              hasStackedResult={hasEditableImage}
-              maskTool={maskTool}
-              maskBrushSize={maskBrushSize}
-              showMaskOverlay={showMaskOverlay}
-              canUndoMask={skyMaskUndoRef.current.length > 0}
-              onChangeMaskTool={setMaskTool}
-              onChangeMaskBrushSize={setMaskBrushSize}
-              onToggleShowMaskOverlay={() => setShowMaskOverlay((v) => !v)}
-              onInvertMask={handleInvertMask}
-              onUndoMask={handleUndoMask}
-              onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
-              onOpenBackgroundExtraction={() => {
-                setMobileTab(null);
-                handleOpenBackgroundExtraction();
-              }}
-              onOpenCrop={() => {
-                setMobileTab(null);
-                handleOpenCrop();
-              }}
-              onExport={handleExport}
-              onStartStack={() => {
-                setMobileTab(null);
-                handleStartStack();
-              }}
-            />
-          ))}
+          )}
 
-        {mobileTab === 'mask' && (
-          <aside className="panel" aria-label="Sky Mask Tools">
-            <div className="panel-header">
-              <span className="panel-title">Sky Mask (Freeze Ground)</span>
-            </div>
-            <div className="panel-body">
-              <div className="toggle-row">
-                <span className="toggle-label">Freeze Ground</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.freezeGround}
-                  className={`toggle-switch ${settings.freezeGround ? 'on' : ''}`}
-                  onClick={() => setSettings((p) => ({ ...p, freezeGround: !p.freezeGround }))}
-                >
-                  <span className="toggle-thumb" />
-                </button>
+          {mobileTab === 'export' && (
+            <aside className="panel panel-animate" aria-label="Export">
+              <div className="panel-header">
+                <span className="panel-title">Export 16-bit TIFF</span>
               </div>
-              <div className="segmented" style={{ marginTop: 10, marginBottom: 12 }}>
-                {(['paint', 'erase', 'horizon'] as const).map((t) => (
+              <div className="panel-body">
+                <div className="toggle-row">
+                  <span className="toggle-label">Remove Light Pollution</span>
                   <button
-                    key={t}
                     type="button"
-                    className={`segmented-item ${maskTool === t ? 'active' : ''}`}
-                    onClick={() => {
-                      setMaskTool(t);
-                      setViewMode('frame');
-                    }}
+                    role="switch"
+                    aria-checked={settings.exportApplyBackgroundExtraction}
+                    className={`toggle-switch ${
+                      settings.exportApplyBackgroundExtraction ? 'on' : ''
+                    }`}
+                    onClick={() =>
+                      setSettings((p) => ({
+                        ...p,
+                        exportApplyBackgroundExtraction: !p.exportApplyBackgroundExtraction,
+                      }))
+                    }
                   >
-                    {t === 'paint' ? 'Paint Sky' : t === 'erase' ? 'Erase' : 'Horizon'}
+                    <span className="toggle-thumb" />
                   </button>
-                ))}
-              </div>
-              <div className="number-row">
-                <span className="toggle-label">Brush Size ({maskBrushSize}px)</span>
-              </div>
-              <input
-                type="range"
-                min={10}
-                max={300}
-                step={5}
-                value={maskBrushSize}
-                onChange={(e) => setMaskBrushSize(Number(e.target.value))}
-                style={{ width: '100%', accentColor: 'var(--accent)', marginBottom: 12 }}
-              />
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button type="button" className="btn" style={{ flex: 1 }} onClick={handleInvertMask}>
-                  Invert
-                </button>
+                </div>
+                <div className="toggle-row">
+                  <span className="toggle-label">Apply Auto-Stretch</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.exportApplyStretch}
+                    className={`toggle-switch ${settings.exportApplyStretch ? 'on' : ''}`}
+                    onClick={() =>
+                      setSettings((p) => ({ ...p, exportApplyStretch: !p.exportApplyStretch }))
+                    }
+                  >
+                    <span className="toggle-thumb" />
+                  </button>
+                </div>
                 <button
                   type="button"
-                  className="btn"
-                  style={{ flex: 1 }}
-                  disabled={skyMaskUndoRef.current.length === 0}
-                  onClick={handleUndoMask}
+                  className="btn btn-primary"
+                  style={{ marginTop: 16 }}
+                  disabled={!hasEditableImage || isBusy}
+                  onClick={handleExport}
                 >
-                  Undo
+                  Export 16-bit TIFF
                 </button>
               </div>
-            </div>
-          </aside>
-        )}
+            </aside>
+          )}
+        </div>
+      </main>
 
-        {mobileTab === 'export' && (
-          <aside className="panel" aria-label="Export and Tools">
-            <div className="panel-header">
-              <span className="panel-title">Tools & Export</span>
-            </div>
-            <div className="panel-body">
-              <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
-                <button
-                  type="button"
-                  className="btn"
-                  style={{ flex: 1 }}
-                  disabled={isBusy || !hasEditableImage}
-                  onClick={() => {
-                    setMobileTab(null);
-                    handleOpenBackgroundExtraction();
-                  }}
-                >
-                  Background…
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  style={{ flex: 1 }}
-                  disabled={isBusy || !hasEditableImage}
-                  onClick={() => {
-                    setMobileTab(null);
-                    handleOpenCrop();
-                  }}
-                >
-                  Crop / Rotate…
-                </button>
-              </div>
-              <div className="toggle-row">
-                <span className="toggle-label">Remove Light Pollution</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.exportApplyBackgroundExtraction}
-                  className={`toggle-switch ${settings.exportApplyBackgroundExtraction ? 'on' : ''}`}
-                  onClick={() =>
-                    setSettings((p) => ({
-                      ...p,
-                      exportApplyBackgroundExtraction: !p.exportApplyBackgroundExtraction,
-                    }))
-                  }
-                >
-                  <span className="toggle-thumb" />
-                </button>
-              </div>
-              <div className="toggle-row">
-                <span className="toggle-label">Apply Auto-Stretch</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.exportApplyStretch}
-                  className={`toggle-switch ${settings.exportApplyStretch ? 'on' : ''}`}
-                  onClick={() =>
-                    setSettings((p) => ({ ...p, exportApplyStretch: !p.exportApplyStretch }))
-                  }
-                >
-                  <span className="toggle-thumb" />
-                </button>
-              </div>
-              <button
-                type="button"
-                className="btn btn-primary"
-                style={{ marginTop: 16 }}
-                disabled={!hasEditableImage || isBusy}
-                onClick={handleExport}
-              >
-                Export 16-bit TIFF
-              </button>
-            </div>
-          </aside>
-        )}
-      </DraggableBottomSheet>
+      <MobileBottomNav
+        activeTab={mobileTab}
+        hasEditableImage={hasEditableImage}
+        isBusy={isBusy}
+        frameCount={frames.length}
+        onSelectTab={async (tab) => {
+          if (tab === 'bg') {
+            await handleOpenBackgroundExtraction();
+            setMobileTab('bg');
+            return;
+          }
+          if (tab === 'crop') {
+            await handleOpenCrop();
+            setMobileTab('crop');
+            return;
+          }
+          if (bgOpen) setBgOpen(false);
+          if (cropOpen) setCropOpen(false);
+          setMobileTab(tab);
+        }}
+      />
     </div>
   );
 }

@@ -102,6 +102,7 @@ export interface StackSettings {
   groundMode: GroundStackMode;
   maskFeatherPx: number;
   autoStretch: boolean;
+  stretchIntensity: number;
   removeLightPollution: boolean;
   exportApplyBackgroundExtraction: boolean;
   exportApplyStretch: boolean;

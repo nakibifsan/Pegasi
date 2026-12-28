@@ -1,10 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { Maximize2, X, ZoomIn, ZoomOut } from 'lucide-react';
 import type { SampleBox } from '../core/astro/background';
 import { computeAutoStretchParams, renderPreviewRgba } from '../core/astro/stretch';
 import type { ProgressState } from '../types/stacking';
 import type { BgToolMode, BgViewMode } from './BackgroundExtractionPanel';
 import type { CropAspectPreset, NormalizedCropRect } from './CropPanel';
+import { HistogramOverlay } from './HistogramOverlay';
+import { SegmentedControl, SPRING_GENTLE } from './LiquidUI';
 import type { FreezeMaskTool } from './SettingsPanel';
 
 export interface PreviewBuffer {
@@ -61,6 +64,7 @@ interface PreviewCanvasProps {
   onChangeStackedLayerView?: (v: StackedLayerView) => void;
   viewMode: 'frame' | 'stacked';
   autoStretch: boolean;
+  stretchIntensity: number;
   removeLightPollution: boolean;
   bgOverlay?: BgOverlayState;
   cropOverlay?: CropOverlayState;
@@ -87,6 +91,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   onChangeStackedLayerView,
   viewMode,
   autoStretch,
+  stretchIntensity,
   removeLightPollution,
   bgOverlay,
   cropOverlay,
@@ -95,8 +100,9 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   onChangeViewMode,
   onCancel,
 }) => {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const overlayRef = useRef<HTMLCanvasElement>(null);
+  const [canvasEl, setCanvasEl] = useState<HTMLCanvasElement | null>(null);
+  const [overlayEl, setOverlayEl] = useState<HTMLCanvasElement | null>(null);
+  const [renderedRgba, setRenderedRgba] = useState<Uint8ClampedArray | null>(null);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [splitPos, setSplitPos] = useState(0.5);
@@ -143,12 +149,17 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   // Keep the same auto-stretch values for Before and After in Background Extraction
   const sharedStretchParams = useMemo(() => {
     if (!activeBuffer || !autoStretch) return null;
-    return computeAutoStretchParams(activeBuffer.rgbFloat, activeBuffer.width, activeBuffer.height);
-  }, [activeBuffer, autoStretch]);
+    return computeAutoStretchParams(
+      activeBuffer.rgbFloat,
+      activeBuffer.width,
+      activeBuffer.height,
+      stretchIntensity
+    );
+  }, [activeBuffer, autoStretch, stretchIntensity]);
 
   // Render main image canvas
   useEffect(() => {
-    const canvas = canvasRef.current;
+    const canvas = canvasEl;
     if (!canvas || !activeBuffer) return;
 
     const w = activeBuffer.width;
@@ -160,8 +171,17 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
     if (bgOverlay?.active && viewMode === 'stacked') {
       if (bgOverlay.viewMode === 'model' && bgOverlay.modelRgb) {
-        const modelRgba = renderPreviewRgba(bgOverlay.modelRgb, w, h, autoStretch, false);
+        const modelRgba = renderPreviewRgba(
+          bgOverlay.modelRgb,
+          w,
+          h,
+          autoStretch,
+          false,
+          null,
+          stretchIntensity
+        );
         ctx.putImageData(new ImageData(new Uint8ClampedArray(modelRgba), w, h), 0, 0);
+        setRenderedRgba(modelRgba);
         return;
       }
 
@@ -176,6 +196,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
       if (bgOverlay.viewMode === 'before' || !bgOverlay.correctedRgb) {
         ctx.putImageData(new ImageData(new Uint8ClampedArray(beforeRgba), w, h), 0, 0);
+        setRenderedRgba(beforeRgba);
         return;
       }
 
@@ -190,6 +211,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
       if (bgOverlay.viewMode === 'after') {
         ctx.putImageData(new ImageData(new Uint8ClampedArray(afterRgba), w, h), 0, 0);
+        setRenderedRgba(afterRgba);
         return;
       }
 
@@ -204,6 +226,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
         merged.set(afterRgba.subarray(splitOff, rowEnd), splitOff);
       }
       ctx.putImageData(new ImageData(merged, w, h), 0, 0);
+      setRenderedRgba(afterRgba);
       return;
     }
 
@@ -212,12 +235,17 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
       w,
       h,
       autoStretch,
-      removeLightPollution
+      removeLightPollution,
+      null,
+      stretchIntensity
     );
     ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), w, h), 0, 0);
+    setRenderedRgba(rgba);
   }, [
+    canvasEl,
     activeBuffer,
     autoStretch,
+    stretchIntensity,
     removeLightPollution,
     bgOverlay?.active,
     bgOverlay?.viewMode,
@@ -230,7 +258,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
   // Render interactive overlay (sample boxes, exclusion brush mask, split line, crop box, or sky mask)
   useEffect(() => {
-    const ov = overlayRef.current;
+    const ov = overlayEl;
     if (!ov || !activeBuffer) return;
     const isFrameSkyMask = viewMode === 'frame' && skyMaskOverlay?.active;
     const isStackedTool = viewMode === 'stacked' && (bgOverlay?.active || cropOverlay?.active);
@@ -382,6 +410,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
       ctx.fillText('After', w - fontSize * 4.5, 10 + fontSize * 1.15);
     }
   }, [
+    overlayEl,
     activeBuffer,
     bgOverlay?.active,
     bgOverlay?.boxes,
@@ -399,7 +428,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   ]);
 
   const getNormalizedCoords = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const ov = overlayRef.current;
+    const ov = overlayEl;
     if (!ov) return { nx: 0, ny: 0 };
     const rect = ov.getBoundingClientRect();
     const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
@@ -670,6 +699,34 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
     }
   };
 
+  const handleWrapWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!activeBuffer) return;
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.12 : 0.89;
+    setZoom((z) => Math.max(0.25, Math.min(6, +(z * factor).toFixed(3))));
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
+      if (e.key === '=' || e.key === '+') {
+        setZoom((z) => Math.min(6, +(z + 0.25).toFixed(2)));
+      } else if (e.key === '-') {
+        setZoom((z) => Math.max(0.25, +(z - 0.25).toFixed(2)));
+      } else if (e.key === '0') {
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const isRunning =
     progress.phase === 'checking' ||
     progress.phase === 'analyzing' ||
@@ -682,194 +739,220 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   return (
     <section className="preview-stage" aria-label="Image Preview">
       <div className="preview-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <div className="segmented" style={{ width: 170 }}>
-            <button
-              type="button"
-              className={`segmented-item ${viewMode === 'frame' ? 'active' : ''}`}
-              onClick={() => onChangeViewMode('frame')}
-            >
-              Frame
-            </button>
-            <button
-              type="button"
-              className={`segmented-item ${viewMode === 'stacked' ? 'active' : ''}`}
-              disabled={!stackedPreview}
-              onClick={() => onChangeViewMode('stacked')}
-            >
-              Stacked
-            </button>
-          </div>
+        <div className="preview-header-left">
+          <SegmentedControl
+            layoutId="preview-mode-seg"
+            value={viewMode}
+            onChange={onChangeViewMode}
+            options={[
+              { id: 'frame', label: 'Frame' },
+              { id: 'stacked', label: 'Stacked', disabled: !stackedPreview },
+            ]}
+          />
 
           {viewMode === 'stacked' && skyLayerPreview && groundLayerPreview && onChangeStackedLayerView && (
-            <div className="segmented" style={{ width: 210 }}>
-              {(
-                [
-                  { id: 'blended', label: 'Blended' },
-                  { id: 'sky', label: 'Sky' },
-                  { id: 'ground', label: 'Ground' },
-                ] as const
-              ).map((lv) => (
-                <button
-                  key={lv.id}
-                  type="button"
-                  className={`segmented-item ${stackedLayerView === lv.id ? 'active' : ''}`}
-                  onClick={() => onChangeStackedLayerView(lv.id)}
-                >
-                  {lv.label}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              layoutId="stacked-layer-seg"
+              style={{ width: 196 }}
+              value={stackedLayerView}
+              onChange={onChangeStackedLayerView}
+              options={[
+                { id: 'blended', label: 'Blended' },
+                { id: 'sky', label: 'Sky' },
+                { id: 'ground', label: 'Ground' },
+              ]}
+            />
           )}
         </div>
 
-        <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+        <div className="preview-label desktop-only">
           {activeBuffer ? `${activeBuffer.label}` : 'No preview'}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div className="zoom-pill">
           <button
             type="button"
-            className="btn btn-icon"
-            title="Zoom out"
+            className="zoom-pill-btn"
+            title="Zoom out (-)"
             onClick={() => setZoom((z) => Math.max(0.25, +(z - 0.25).toFixed(2)))}
           >
-            <ZoomOut size={14} strokeWidth={1.5} />
+            <ZoomOut size={14} strokeWidth={1.6} />
           </button>
-          <span
-            style={{
-              fontSize: 11,
-              minWidth: 38,
-              textAlign: 'center',
-              color: 'var(--text-secondary)',
-              fontVariantNumeric: 'tabular-nums',
-            }}
-          >
+          <span className="zoom-pill-value">
             {Math.round(zoom * 100)}%
           </span>
           <button
             type="button"
-            className="btn btn-icon"
-            title="Zoom in"
+            className="zoom-pill-btn"
+            title="Zoom in (+)"
             onClick={() => setZoom((z) => Math.min(4, +(z + 0.25).toFixed(2)))}
           >
-            <ZoomIn size={14} strokeWidth={1.5} />
+            <ZoomIn size={14} strokeWidth={1.6} />
           </button>
           <button
             type="button"
-            className="btn btn-icon"
-            title="Reset zoom"
+            className="zoom-pill-btn"
+            title="Reset zoom (0)"
             onClick={() => {
               setZoom(1);
               setPan({ x: 0, y: 0 });
             }}
           >
-            <Maximize2 size={14} strokeWidth={1.5} />
+            <Maximize2 size={13} strokeWidth={1.6} />
           </button>
         </div>
       </div>
 
       <div
         className="preview-canvas-wrap"
-        style={{ touchAction: 'none' }}
+        style={{ touchAction: 'none', cursor: activeBuffer ? 'grab' : 'default' }}
+        onWheel={handleWrapWheel}
         onPointerDown={handleWrapPointerDown}
         onPointerMove={handleWrapPointerMove}
         onPointerUp={handleWrapPointerUp}
         onPointerCancel={handleWrapPointerUp}
       >
-        {activeBuffer ? (
-          <div
-            style={{
-              position: 'relative',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              maxWidth: '100%',
-              maxHeight: '100%',
-              transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
-              transition: activePointersRef.current.size > 0 ? 'none' : 'transform 0.15s ease',
-            }}
-          >
-            <canvas
-              ref={canvasRef}
-              className="preview-canvas"
-              style={{
-                transform:
-                  cropOverlay?.active && viewMode === 'stacked' && cropOverlay.rotationDeg !== 0
-                    ? `rotate(${cropOverlay.rotationDeg}deg)`
-                    : 'none',
-                transition: 'transform 0.1s ease-out',
-              }}
-            />
-            {((bgOverlay?.active || cropOverlay?.active) && viewMode === 'stacked') ||
-            (skyMaskOverlay?.active && viewMode === 'frame') ? (
-              <canvas
-                ref={overlayRef}
-                onPointerDown={handlePointerDown}
-                onPointerMove={handlePointerMove}
-                onPointerUp={handlePointerUp}
-                style={{
-                  position: 'absolute',
-                  inset: 0,
-                  width: '100%',
-                  height: '100%',
-                  cursor:
-                    skyMaskOverlay?.active && viewMode === 'frame'
-                      ? 'crosshair'
-                      : cropOverlay?.active
-                      ? 'crosshair'
-                      : bgOverlay?.toolMode === 'brush'
-                      ? 'crosshair'
-                      : 'pointer',
-                  touchAction: 'none',
-                }}
-              />
-            ) : null}
-          </div>
-        ) : (
-          <div className="preview-empty">
-            <img
-              src="/favicon.svg"
-              alt=""
-              style={{ width: 48, height: 48, borderRadius: 12, opacity: 0.9 }}
-            />
-            <div style={{ fontSize: 14, fontWeight: 500, color: '#d1d1d6' }}>
-              Import astrophotography frames to begin
-            </div>
-            <div style={{ fontSize: 12, maxWidth: 320 }}>
-              All processing runs locally in your browser. Nothing is uploaded.
-            </div>
+        {activeBuffer && (
+          <HistogramOverlay
+            rgbaData={renderedRgba}
+            width={activeBuffer.width}
+            height={activeBuffer.height}
+          />
+        )}
+        {activeBuffer && (
+          <div className="mobile-preview-badge mobile-only">
+            {activeBuffer.label}
           </div>
         )}
+        <AnimatePresence mode="wait">
+          {activeBuffer ? (
+            <motion.div
+              key={activeBuffer.label}
+              initial={{ opacity: 0.35 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0.35 }}
+              transition={{ duration: 0.18 }}
+              style={{
+                position: 'relative',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: '100%',
+                height: '100%',
+              }}
+            >
+              <div
+                style={{
+                  position: 'relative',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  width: '100%',
+                  height: '100%',
+                  transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+                  transition: activePointersRef.current.size > 0 ? 'none' : 'transform 0.14s ease-out',
+                }}
+              >
+                <canvas
+                  ref={setCanvasEl}
+                  className="preview-canvas"
+                  style={{
+                    transform:
+                      cropOverlay?.active && viewMode === 'stacked' && cropOverlay.rotationDeg !== 0
+                        ? `rotate(${cropOverlay.rotationDeg}deg)`
+                        : 'none',
+                    transition: 'transform 0.1s ease-out',
+                  }}
+                />
+                {((bgOverlay?.active || cropOverlay?.active) && viewMode === 'stacked') ||
+                (skyMaskOverlay?.active && viewMode === 'frame') ? (
+                  <canvas
+                    ref={setOverlayEl}
+                    onPointerDown={handlePointerDown}
+                    onPointerMove={handlePointerMove}
+                    onPointerUp={handlePointerUp}
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      width: '100%',
+                      height: '100%',
+                      cursor:
+                        skyMaskOverlay?.active && viewMode === 'frame'
+                          ? 'crosshair'
+                          : cropOverlay?.active
+                          ? 'crosshair'
+                          : bgOverlay?.toolMode === 'brush'
+                          ? 'crosshair'
+                          : 'pointer',
+                      touchAction: 'none',
+                    }}
+                  />
+                ) : null}
+              </div>
+            </motion.div>
+          ) : (
+            <motion.div
+              key="empty"
+              initial={{ opacity: 0, scale: 0.98 }}
+              animate={{ opacity: 1, scale: 1 }}
+              className="preview-empty"
+            >
+              <img
+                src="/favicon.svg"
+                alt=""
+                style={{ width: 52, height: 52, borderRadius: 14, opacity: 0.92 }}
+              />
+              <div style={{ fontSize: 15, fontWeight: 600, color: '#e5e5ea' }}>
+                Import astro frames to begin
+              </div>
+              <div style={{ fontSize: 'clamp(10px, 2.8vw, 12px)', whiteSpace: 'nowrap' }}>
+                All processing runs locally in your browser. Nothing is uploaded.
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
-      {(isRunning || progress.phase === 'done' || progress.phase === 'cancelled') && (
-        <div className="progress-bar-container">
-          <div className="progress-meta">
-            <span>{progress.message}</span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-              {isRunning && progress.etaSeconds !== null && (
-                <span>{formatEta(progress.etaSeconds)}</span>
-              )}
-              <span style={{ fontVariantNumeric: 'tabular-nums' }}>{pct}%</span>
-              {isRunning && (
-                <button
-                  type="button"
-                  className="btn btn-danger"
-                  style={{ height: 24, padding: '0 8px', fontSize: 11 }}
-                  onClick={onCancel}
-                >
-                  <X size={12} strokeWidth={1.75} />
-                  Cancel
-                </button>
-              )}
+      <AnimatePresence>
+        {(isRunning || progress.phase === 'done' || progress.phase === 'cancelled') && (
+          <motion.div
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 8 }}
+            transition={SPRING_GENTLE}
+            className="progress-bar-container"
+          >
+            <div className="progress-meta">
+              <span>{progress.message}</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                {isRunning && progress.etaSeconds !== null && (
+                  <span>{formatEta(progress.etaSeconds)}</span>
+                )}
+                <span style={{ fontVariantNumeric: 'tabular-nums' }}>{pct}%</span>
+                {isRunning && (
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    style={{ height: 26, padding: '0 10px', fontSize: 11 }}
+                    onClick={onCancel}
+                  >
+                    <X size={12} strokeWidth={1.75} />
+                    Cancel
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
-          <div className="progress-track">
-            <div className="progress-fill" style={{ width: `${pct}%` }} />
-          </div>
-        </div>
-      )}
+            <div className="progress-track">
+              <motion.div
+                className="progress-fill"
+                initial={{ width: 0 }}
+                animate={{ width: `${pct}%` }}
+                transition={{ duration: 0.2, ease: 'easeOut' }}
+              />
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </section>
   );
 };

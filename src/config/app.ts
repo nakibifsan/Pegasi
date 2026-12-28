@@ -2,7 +2,7 @@
  * Central application configuration.
  * Change APP_NAME here to rebrand the entire application.
  */
-export const APP_NAME = 'SkyFOV Stacker';
+export const APP_NAME = 'Pegasi';
 
 /** Default strip height (in rows) for Pass 2 out-of-core stacking. */
 export const DEFAULT_STRIP_HEIGHT = 256;

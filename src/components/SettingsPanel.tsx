@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
-import { ChevronDown, ChevronRight, Crop, Download, Eraser, FlipHorizontal, Layers, Paintbrush, Slash, Sparkles, Undo2 } from 'lucide-react';
-import type { DistortionMode, GroundStackMode, InterpolationMethod, StackSettings } from '../types/stacking';
+import React from 'react';
+import { motion } from 'framer-motion';
+import { Crop, Download, Eraser, FlipHorizontal, Layers, Paintbrush, Slash, Sparkles, Undo2, X } from 'lucide-react';
+import type { DistortionMode, GroundStackMode, InterpolationMethod, StackMethod, StackSettings } from '../types/stacking';
+import { LiquidToggle, SegmentedControl, SPRING_SNAPPY } from './LiquidUI';
 
 export type FreezeMaskTool = 'paint' | 'erase' | 'horizon';
 
@@ -23,6 +25,7 @@ interface SettingsPanelProps {
   onOpenCrop: () => void;
   onExport: () => void;
   onStartStack: () => void;
+  onClose?: () => void;
 }
 
 export const SettingsPanel: React.FC<SettingsPanelProps> = ({
@@ -44,44 +47,39 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   onOpenCrop,
   onExport,
   onStartStack,
+  onClose,
 }) => {
-  const [showExportOptions, setShowExportOptions] = useState(false);
-
   return (
     <aside className="panel panel-animate" aria-label="Settings">
       <div className="panel-header">
         <span className="panel-title">Settings</span>
+        {onClose && (
+          <button
+            type="button"
+            className="btn btn-icon"
+            title="Close panel (])"
+            onClick={onClose}
+            style={{ width: 26, height: 26 }}
+          >
+            <X size={14} strokeWidth={1.6} />
+          </button>
+        )}
       </div>
 
       <div className="panel-body">
         <div className="setting-group">
           <span className="setting-label">Stacking Method</span>
-          <div className="segmented">
-            <button
-              type="button"
-              disabled={isBusy}
-              className={`segmented-item ${settings.stackMethod === 'average' ? 'active' : ''}`}
-              onClick={() => onUpdateSettings({ stackMethod: 'average' })}
-            >
-              Average
-            </button>
-            <button
-              type="button"
-              disabled={isBusy}
-              className={`segmented-item ${settings.stackMethod === 'median' ? 'active' : ''}`}
-              onClick={() => onUpdateSettings({ stackMethod: 'median' })}
-            >
-              Median
-            </button>
-            <button
-              type="button"
-              disabled={isBusy}
-              className={`segmented-item ${settings.stackMethod === 'kappa-sigma' ? 'active' : ''}`}
-              onClick={() => onUpdateSettings({ stackMethod: 'kappa-sigma' })}
-            >
-              Kappa-σ
-            </button>
-          </div>
+          <SegmentedControl
+            layoutId="stack-method-seg"
+            disabled={isBusy}
+            value={settings.stackMethod}
+            onChange={(m: StackMethod) => onUpdateSettings({ stackMethod: m })}
+            options={[
+              { id: 'average', label: 'Average' },
+              { id: 'median', label: 'Median' },
+              { id: 'kappa-sigma', label: 'Kappa-σ' },
+            ]}
+          />
         </div>
 
         {settings.stackMethod === 'kappa-sigma' && (
@@ -125,35 +123,26 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
         <div className="setting-group">
           <span className="setting-label">Resampling</span>
-          <div className="segmented">
-            {(['bilinear', 'lanczos'] as InterpolationMethod[]).map((method) => (
-              <button
-                key={method}
-                type="button"
-                disabled={isBusy}
-                className={`segmented-item ${settings.interpolation === method ? 'active' : ''}`}
-                onClick={() => onUpdateSettings({ interpolation: method })}
-              >
-                {method === 'bilinear' ? 'Bilinear' : 'Lanczos-3'}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            layoutId="resampling-seg"
+            disabled={isBusy}
+            value={settings.interpolation}
+            onChange={(m: InterpolationMethod) => onUpdateSettings({ interpolation: m })}
+            options={[
+              { id: 'bilinear', label: 'Bilinear' },
+              { id: 'lanczos', label: 'Lanczos-3' },
+            ]}
+          />
         </div>
 
         <div className="setting-group">
-          <div className="toggle-row">
-            <span className="toggle-label">Freeze Ground</span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={settings.freezeGround}
-              disabled={isBusy}
-              className={`toggle-switch ${settings.freezeGround ? 'on' : ''}`}
-              onClick={() => onUpdateSettings({ freezeGround: !settings.freezeGround })}
-            >
-              <span className="toggle-thumb" />
-            </button>
-          </div>
+          <LiquidToggle
+            label="Freeze Ground"
+            checked={settings.freezeGround}
+            disabled={isBusy}
+            hint="Align stars while keeping tripod foreground sharp"
+            onChange={(v) => onUpdateSettings({ freezeGround: v })}
+          />
 
           {settings.freezeGround && (
             <div
@@ -295,54 +284,82 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             </div>
           )}
 
-          <div className="toggle-row">
-            <span className="toggle-label">Auto-Stretch Preview</span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={settings.autoStretch}
-              className={`toggle-switch ${settings.autoStretch ? 'on' : ''}`}
-              onClick={() => onUpdateSettings({ autoStretch: !settings.autoStretch })}
-            >
-              <span className="toggle-thumb" />
-            </button>
-          </div>
+          <LiquidToggle
+            label="Auto-Stretch Preview"
+            checked={settings.autoStretch}
+            hint="Non-destructive preview stretch"
+            onChange={(v) => onUpdateSettings({ autoStretch: v })}
+          />
 
-          <div className="toggle-row">
-            <span className="toggle-label">Extract Background (LP)</span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={settings.removeLightPollution}
-              className={`toggle-switch ${settings.removeLightPollution ? 'on' : ''}`}
-              onClick={() =>
-                onUpdateSettings({ removeLightPollution: !settings.removeLightPollution })
-              }
-            >
-              <span className="toggle-thumb" />
-            </button>
-          </div>
+          {settings.autoStretch && (
+            <div style={{ margin: '4px 0 8px' }}>
+              <div className="number-row" style={{ padding: '2px 0' }}>
+                <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                  Stretch Intensity
+                </span>
+                <span
+                  style={{
+                    fontSize: 11,
+                    color: 'var(--text-secondary)',
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  {Math.round(settings.stretchIntensity * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0.05}
+                max={0.5}
+                step={0.01}
+                value={settings.stretchIntensity}
+                onChange={(e) =>
+                  onUpdateSettings({ stretchIntensity: Number(e.target.value) })
+                }
+                style={{ width: '100%', accentColor: 'var(--accent)' }}
+              />
+            </div>
+          )}
+
+          <LiquidToggle
+            label="Extract Background (LP)"
+            checked={settings.removeLightPollution}
+            hint="Quick light pollution preview removal"
+            onChange={(v) => onUpdateSettings({ removeLightPollution: v })}
+          />
 
           <div style={{ marginTop: 10 }}>
             <span className="setting-label">Distortion Correction (Untracked)</span>
-            <div className="segmented">
-              {(['none', 'complex'] as DistortionMode[]).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  disabled={isBusy}
-                  className={`segmented-item ${
-                    settings.distortionCorrection === mode ? 'active' : ''
-                  }`}
-                  onClick={() => onUpdateSettings({ distortionCorrection: mode })}
-                >
-                  {mode === 'none' ? 'Off (Affine)' : 'Complex'}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              layoutId="distortion-seg"
+              disabled={isBusy}
+              value={settings.distortionCorrection}
+              onChange={(m: DistortionMode) => onUpdateSettings({ distortionCorrection: m })}
+              options={[
+                { id: 'none', label: 'Off (Affine)' },
+                { id: 'complex', label: 'Complex' },
+              ]}
+            />
+            {settings.distortionCorrection === 'none' && (
+              <div
+                role="alert"
+                style={{
+                  marginTop: 8,
+                  padding: '7px 10px',
+                  borderRadius: 'var(--radius-sm)',
+                  background: 'rgba(255, 214, 10, 0.12)',
+                  border: '1px solid rgba(255, 214, 10, 0.35)',
+                  color: 'var(--warning)',
+                  fontSize: 11,
+                  lineHeight: 1.4,
+                }}
+              >
+                Warning: Turning off distortion correction will give poor stacking results on untracked or wide-angle shots.
+              </div>
+            )}
           </div>
 
-          <div style={{ marginTop: 12 }}>
+          <div className="desktop-only" style={{ marginTop: 12, flexDirection: 'column' }}>
             <span className="setting-label">Post-Stack Tools</span>
             <div style={{ display: 'flex', gap: 8 }}>
               <button
@@ -370,78 +387,13 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             </div>
           </div>
         </div>
-
-        <div
-          style={{
-            borderTop: '1px solid var(--border-subtle)',
-            paddingTop: 10,
-            marginTop: 6,
-          }}
-        >
-          <button
-            type="button"
-            className="advanced-toggle"
-            onClick={() => setShowExportOptions((v) => !v)}
-          >
-            <span>Export Options</span>
-            {showExportOptions ? (
-              <ChevronDown size={14} strokeWidth={1.5} />
-            ) : (
-              <ChevronRight size={14} strokeWidth={1.5} />
-            )}
-          </button>
-
-          {showExportOptions && (
-            <div style={{ marginTop: 8 }}>
-              <div className="toggle-row">
-                <span className="toggle-label">Remove Light Pollution</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.exportApplyBackgroundExtraction}
-                  className={`toggle-switch ${
-                    settings.exportApplyBackgroundExtraction ? 'on' : ''
-                  }`}
-                  onClick={() =>
-                    onUpdateSettings({
-                      exportApplyBackgroundExtraction: !settings.exportApplyBackgroundExtraction,
-                    })
-                  }
-                >
-                  <span className="toggle-thumb" />
-                </button>
-              </div>
-              <div className="toggle-row">
-                <span className="toggle-label">Apply Auto-Stretch</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.exportApplyStretch}
-                  className={`toggle-switch ${settings.exportApplyStretch ? 'on' : ''}`}
-                  onClick={() =>
-                    onUpdateSettings({ exportApplyStretch: !settings.exportApplyStretch })
-                  }
-                >
-                  <span className="toggle-thumb" />
-                </button>
-              </div>
-              <div
-                style={{
-                  fontSize: 11,
-                  color: 'var(--text-tertiary)',
-                  marginTop: 6,
-                }}
-              >
-                Applied when clicking Export 16-bit TIFF in the toolbar.
-              </div>
-            </div>
-          )}
-        </div>
       </div>
 
       <div className="panel-footer" style={{ display: 'flex', gap: 8 }}>
-        <button
+        <motion.button
           type="button"
+          whileTap={{ scale: 0.97 }}
+          transition={SPRING_SNAPPY}
           className="btn btn-primary"
           style={{ flex: 1 }}
           disabled={!canStack || isBusy}
@@ -449,18 +401,20 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         >
           <Layers size={16} strokeWidth={1.75} />
           Stack
-        </button>
-        <button
+        </motion.button>
+        <motion.button
           type="button"
-          className="btn"
-          style={{ height: 38, padding: '0 12px', borderRadius: 'var(--radius-md)' }}
+          whileTap={{ scale: 0.97 }}
+          transition={SPRING_SNAPPY}
+          className="btn desktop-only"
+          style={{ height: 38, padding: '0 14px' }}
           disabled={!hasStackedResult || isBusy}
-          title={hasStackedResult ? 'Export 16-bit TIFF' : 'Stack frames first'}
+          title={hasStackedResult ? 'Export 16-bit TIFF (Ctrl/Cmd+E)' : 'Load or stack frames first'}
           onClick={onExport}
         >
           <Download size={15} strokeWidth={1.5} />
           Export
-        </button>
+        </motion.button>
       </div>
     </aside>
   );

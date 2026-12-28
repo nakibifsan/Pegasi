@@ -50,9 +50,20 @@ export const BackgroundExtractionPanel: React.FC<BackgroundExtractionPanelProps>
     <aside className="panel panel-animate" aria-label="Background Extraction">
       <div className="panel-header">
         <span className="panel-title">Background Extraction</span>
-        <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-          {activeSampleCount}/{totalSampleCount} pts
-        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+            {activeSampleCount}/{totalSampleCount} pts
+          </span>
+          <button
+            type="button"
+            className="btn btn-icon"
+            title="Close Background Extraction"
+            onClick={onCancel}
+            style={{ width: 26, height: 26 }}
+          >
+            <X size={14} strokeWidth={1.6} />
+          </button>
+        </div>
       </div>
 
       <div className="panel-body">
@@ -278,27 +289,16 @@ export const BackgroundExtractionPanel: React.FC<BackgroundExtractionPanelProps>
           <Check size={16} strokeWidth={1.75} />
           Apply Background Extraction
         </button>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button
-            type="button"
-            className="btn"
-            style={{ flex: 1 }}
-            disabled={isBusy}
-            onClick={onReset}
-          >
-            <RotateCcw size={13} strokeWidth={1.5} />
-            Reset
-          </button>
-          <button
-            type="button"
-            className="btn"
-            style={{ flex: 1 }}
-            onClick={onCancel}
-          >
-            <X size={13} strokeWidth={1.5} />
-            Cancel
-          </button>
-        </div>
+        <button
+          type="button"
+          className="btn"
+          style={{ width: '100%' }}
+          disabled={isBusy}
+          onClick={onReset}
+        >
+          <RotateCcw size={13} strokeWidth={1.5} />
+          Reset
+        </button>
       </div>
     </aside>
   );

@@ -1,74 +1,80 @@
-import React, { useRef, useState } from 'react';
-import { Download, Images, Layers, Paintbrush, SlidersHorizontal } from 'lucide-react';
+import React, { useState } from 'react';
+import { AnimatePresence, motion, type PanInfo } from 'framer-motion';
+import { Crop, Download, Images, Layers, Sparkles } from 'lucide-react';
+import { SPRING_GENTLE } from './LiquidUI';
 
-export type MobileTab = 'frames' | 'settings' | 'mask' | 'export';
+export type MobileTab = 'frames' | 'settings' | 'bg' | 'crop' | 'export';
 
 interface MobileBottomNavProps {
   activeTab: MobileTab | null;
-  canStack: boolean;
+  hasEditableImage: boolean;
   isBusy: boolean;
   frameCount: number;
   onSelectTab: (tab: MobileTab) => void;
-  onStartStack: () => void;
 }
 
 export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   activeTab,
-  canStack,
+  hasEditableImage,
   isBusy,
   frameCount,
   onSelectTab,
-  onStartStack,
 }) => {
-  const tabs: Array<{ id: MobileTab; label: string; icon: React.ReactNode }> = [
+  const tabs: Array<{
+    id: MobileTab;
+    label: string;
+    icon: React.ReactNode;
+    disabled?: boolean;
+  }> = [
     {
       id: 'frames',
       label: frameCount > 0 ? `Frames (${frameCount})` : 'Frames',
-      icon: <Images size={18} strokeWidth={1.6} />,
+      icon: <Images size={17} strokeWidth={1.6} />,
     },
     {
       id: 'settings',
-      label: 'Settings',
-      icon: <SlidersHorizontal size={18} strokeWidth={1.6} />,
+      label: 'Stack',
+      icon: <Layers size={17} strokeWidth={1.6} />,
     },
     {
-      id: 'mask',
-      label: 'Mask',
-      icon: <Paintbrush size={18} strokeWidth={1.6} />,
+      id: 'bg',
+      label: 'BG',
+      icon: <Sparkles size={17} strokeWidth={1.6} />,
+      disabled: isBusy || !hasEditableImage,
+    },
+    {
+      id: 'crop',
+      label: 'Crop',
+      icon: <Crop size={17} strokeWidth={1.6} />,
+      disabled: isBusy || !hasEditableImage,
     },
     {
       id: 'export',
       label: 'Export',
-      icon: <Download size={18} strokeWidth={1.6} />,
+      icon: <Download size={17} strokeWidth={1.6} />,
     },
   ];
 
   return (
-    <nav className="mobile-bottom-bar mobile-only" aria-label="Mobile Navigation">
-      <div className="mobile-tabs">
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            className={`mobile-tab-btn ${activeTab === t.id ? 'active' : ''}`}
-            onClick={() => onSelectTab(t.id)}
-          >
-            {t.icon}
-            <span>{t.label}</span>
-          </button>
-        ))}
-      </div>
-
-      <button
-        type="button"
-        className="mobile-stack-btn"
-        disabled={!canStack || isBusy}
-        onClick={onStartStack}
-      >
-        <Layers size={16} strokeWidth={1.8} />
-        Stack
-      </button>
-    </nav>
+    <div className="mobile-bottom-wrap mobile-only">
+      <nav className="mobile-bottom-bar" aria-label="Mobile Navigation">
+        <div className="mobile-tabs">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              disabled={t.disabled}
+              className={`mobile-tab-btn ${activeTab === t.id ? 'active' : ''}`}
+              style={t.disabled ? { opacity: 0.38 } : undefined}
+              onClick={() => onSelectTab(t.id)}
+            >
+              {t.icon}
+              <span>{t.label}</span>
+            </button>
+          ))}
+        </div>
+      </nav>
+    </div>
   );
 };
 
@@ -83,56 +89,55 @@ export const DraggableBottomSheet: React.FC<DraggableBottomSheetProps> = ({
   onClose,
   children,
 }) => {
-  const [heightVh, setHeightVh] = useState(56);
-  const dragRef = useRef<{ startY: number; startH: number } | null>(null);
+  const [expanded, setExpanded] = useState(false);
 
-  if (!open) return null;
-
-  const handleTouchStart = (e: React.PointerEvent<HTMLDivElement>) => {
-    dragRef.current = { startY: e.clientY, startH: heightVh };
-    e.currentTarget.setPointerCapture(e.pointerId);
-  };
-
-  const handleTouchMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragRef.current) return;
-    const dy = dragRef.current.startY - e.clientY;
-    const deltaVh = (dy / window.innerHeight) * 100;
-    const next = Math.max(20, Math.min(88, dragRef.current.startH + deltaVh));
-    setHeightVh(next);
-  };
-
-  const handleTouchEnd = () => {
-    if (!dragRef.current) return;
-    if (heightVh < 32) {
-      setHeightVh(56);
+  const handleDragEnd = (_: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
+    if (info.offset.y > 90 || info.velocity.y > 450) {
+      setExpanded(false);
       onClose();
-    } else if (heightVh > 70) {
-      setHeightVh(84);
-    } else {
-      setHeightVh(56);
+    } else if (info.offset.y < -70 || info.velocity.y < -400) {
+      setExpanded(true);
     }
-    dragRef.current = null;
   };
 
   return (
-    <>
-      <div className="sheet-backdrop mobile-only" onClick={onClose} />
-      <div
-        className="bottom-sheet mobile-only"
-        style={{ height: `${heightVh}dvh` }}
-        role="dialog"
-        aria-modal="true"
-      >
-        <div
-          className="sheet-handle-area"
-          onPointerDown={handleTouchStart}
-          onPointerMove={handleTouchMove}
-          onPointerUp={handleTouchEnd}
-        >
-          <div className="sheet-handle-pill" />
-        </div>
-        {children}
-      </div>
-    </>
+    <AnimatePresence>
+      {open && (
+        <>
+          <motion.div
+            key="sheet-backdrop"
+            className="sheet-backdrop mobile-only"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            onClick={() => {
+              setExpanded(false);
+              onClose();
+            }}
+          />
+          <motion.div
+            key="sheet-panel"
+            className="bottom-sheet mobile-only"
+            style={{ height: expanded ? '84dvh' : '58dvh' }}
+            initial={{ y: '100%' }}
+            animate={{ y: 0 }}
+            exit={{ y: '100%' }}
+            transition={SPRING_GENTLE}
+            drag="y"
+            dragConstraints={{ top: 0, bottom: 320 }}
+            dragElastic={0.18}
+            onDragEnd={handleDragEnd}
+            role="dialog"
+            aria-modal="true"
+          >
+            <div className="sheet-handle-area">
+              <div className="sheet-handle-pill" />
+            </div>
+            {children}
+          </motion.div>
+        </>
+      )}
+    </AnimatePresence>
   );
 };

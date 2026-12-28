@@ -176,8 +176,12 @@ export async function parseTiffHeader(file: Blob): Promise<ParsedTiffInfo> {
   let iccProfile: Uint8Array | undefined;
   const iccEntry = entries.get(34675);
   if (iccEntry && iccEntry.count > 0) {
-    const iccBuf = await readSlice(file, iccEntry.valueOffset, iccEntry.count);
-    iccProfile = new Uint8Array(iccBuf);
+    if (iccEntry.count <= 4) {
+      iccProfile = new Uint8Array(iccEntry.rawBytes.subarray(0, iccEntry.count));
+    } else {
+      const iccBuf = await readSlice(file, iccEntry.valueOffset, iccEntry.count);
+      iccProfile = new Uint8Array(iccBuf);
+    }
   }
 
   let transferFunction: Uint16Array | undefined;

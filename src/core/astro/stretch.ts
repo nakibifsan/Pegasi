@@ -23,11 +23,12 @@ export function mtf(x: number, m: number): number {
 export function computeAutoStretchParams(
   rgbFloat: Float32Array,
   width: number,
-  height: number
+  height: number,
+  targetBg = 0.2
 ): StretchParams {
   const pixelCount = width * height;
   const step = Math.max(1, Math.floor(pixelCount / 15000));
-  const targetBg = 0.2;
+  const clampedTarget = Math.max(0.03, Math.min(0.65, targetBg));
   const shadowsSigma = -2.8;
 
   const shadows: [number, number, number] = [0, 0, 0];
@@ -47,7 +48,7 @@ export function computeAutoStretchParams(
 
     const c0 = Math.max(0, median + shadowsSigma * mad);
     const x = Math.max(1e-5, Math.min(0.999, median - c0));
-    const solvedM = ((targetBg - 1) * x) / ((2 * targetBg - 1) * x - targetBg);
+    const solvedM = ((clampedTarget - 1) * x) / ((2 * clampedTarget - 1) * x - clampedTarget);
     shadows[ch] = c0;
     midtones[ch] = Math.max(0.0005, Math.min(0.999, Number.isFinite(solvedM) ? solvedM : 0.25));
   }
@@ -86,7 +87,8 @@ export function renderPreviewRgba(
   height: number,
   autoStretch: boolean,
   removeLightPollution = false,
-  fixedStretchParams?: StretchParams | null
+  fixedStretchParams?: StretchParams | null,
+  stretchIntensity = 0.2
 ): Uint8ClampedArray {
   const pixelCount = width * height;
   const rgba = new Uint8ClampedArray(pixelCount * 4);
@@ -109,7 +111,7 @@ export function renderPreviewRgba(
   }
 
   const { shadows, midtones } =
-    fixedStretchParams ?? computeAutoStretchParams(working, width, height);
+    fixedStretchParams ?? computeAutoStretchParams(working, width, height, stretchIntensity);
 
   for (let p = 0, s = 0, d = 0; p < pixelCount; p++, s += 3, d += 4) {
     for (let ch = 0; ch < 3; ch++) {
