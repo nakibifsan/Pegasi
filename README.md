@@ -2,7 +2,7 @@
 
 **Astrophotography stacking in your browser. No installs, no uploads.**
 
-SkyFOV Stack aligns and combines multiple night-sky exposures to reduce noise and reveal faint detail. All processing happens on your own device: your photos are never sent to a server.
+Pegasi aligns and combines multiple night-sky exposures to reduce noise and reveal faint detail. All processing happens on your own device: your photos are never sent to a server.
 
 Live: https://stack.skyfov.space
 
