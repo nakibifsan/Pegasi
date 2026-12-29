@@ -2,7 +2,9 @@ import { Fragment, useCallback, useEffect, useRef, useState, type PointerEvent }
 import * as Comlink from 'comlink';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  ArrowLeft,
   FolderOpen,
+  Mail,
   Moon,
   PanelLeftOpen,
   PanelRightOpen,
@@ -40,6 +42,7 @@ import {
   type NormalizedCropRect,
 } from './components/CropPanel';
 import { MobileBottomNav, type MobileTab } from './components/MobileBottomSheet';
+import { ContactPage } from './components/ContactPage';
 import { FrameSidebar } from './components/FrameSidebar';
 import { SPRING_GENTLE } from './components/LiquidUI';
 import {
@@ -67,8 +70,15 @@ const INITIAL_PROGRESS: ProgressState = {
   startedAt: null,
 };
 
+function isContactRoute(): boolean {
+  return window.location.hash === '#/contact' || window.location.pathname === '/contact';
+}
+
 export function App() {
   const [theme, setTheme] = useState<ThemeMode>('dark');
+  const [activePage, setActivePage] = useState<'studio' | 'contact'>(() =>
+    isContactRoute() ? 'contact' : 'studio'
+  );
   const [frames, setFrames] = useState<FrameItem[]>([]);
   const [biasFiles, setBiasFiles] = useState<File[]>([]);
   const [darkFiles, setDarkFiles] = useState<File[]>([]);
@@ -169,6 +179,31 @@ export function App() {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
+
+  useEffect(() => {
+    const syncRoute = () => {
+      setActivePage(isContactRoute() ? 'contact' : 'studio');
+    };
+    window.addEventListener('hashchange', syncRoute);
+    window.addEventListener('popstate', syncRoute);
+    return () => {
+      window.removeEventListener('hashchange', syncRoute);
+      window.removeEventListener('popstate', syncRoute);
+    };
+  }, []);
+
+  const navigateToPage = useCallback((page: 'studio' | 'contact') => {
+    if (page === 'contact') {
+      if (window.location.hash !== '#/contact') {
+        window.history.pushState(null, '', '#/contact');
+      }
+      setActivePage('contact');
+    } else {
+      const targetPath = window.location.pathname === '/contact' ? '/' : window.location.pathname;
+      window.history.pushState(null, '', targetPath);
+      setActivePage('studio');
+    }
+  }, []);
 
   useEffect(() => {
     // Clean up any stale OPFS cache from previous sessions on startup
@@ -1407,7 +1442,7 @@ export function App() {
       <div className="toolbar-wrap">
         <header className="toolbar">
           <div className="toolbar-left">
-            {!leftOpen && (
+            {activePage === 'studio' && !leftOpen && (
               <button
                 type="button"
                 className="btn btn-icon desktop-only"
@@ -1417,57 +1452,96 @@ export function App() {
                 <PanelLeftOpen size={15} strokeWidth={1.6} />
               </button>
             )}
-            <img
-              src="/favicon.svg"
-              alt={APP_NAME}
-              style={{ width: 24, height: 24, borderRadius: 7, display: 'block' }}
-            />
-            <span className="app-title">{APP_NAME}</span>
+            <button
+              type="button"
+              className="toolbar-brand-btn"
+              title={activePage === 'contact' ? `Back to ${APP_NAME}` : APP_NAME}
+              onClick={() => {
+                if (activePage === 'contact') navigateToPage('studio');
+              }}
+            >
+              <img
+                src="/favicon.svg"
+                alt={APP_NAME}
+                style={{ width: 24, height: 24, borderRadius: 7, display: 'block' }}
+              />
+              <span className="app-title">{APP_NAME}</span>
+            </button>
           </div>
 
-          <div className="flow-stepper" aria-label="Workflow steps">
-            {[
-              { id: 0, label: 'Add photos' },
-              { id: 1, label: 'Stack' },
-              { id: 2, label: 'Edit' },
-              { id: 3, label: 'Export' },
-            ].map((step, idx) => (
-              <Fragment key={step.id}>
-                {idx > 0 && <span className="flow-sep">›</span>}
-                <span
-                  className={`flow-step ${
-                    flowStep === step.id ? 'active' : flowStep > step.id ? 'done' : ''
-                  }`}
-                >
-                  {step.label}
-                </span>
-              </Fragment>
-            ))}
-          </div>
+          {activePage === 'studio' ? (
+            <div className="flow-stepper" aria-label="Workflow steps">
+              {[
+                { id: 0, label: 'Add photos' },
+                { id: 1, label: 'Stack' },
+                { id: 2, label: 'Edit' },
+                { id: 3, label: 'Export' },
+              ].map((step, idx) => (
+                <Fragment key={step.id}>
+                  {idx > 0 && <span className="flow-sep">›</span>}
+                  <span
+                    className={`flow-step ${
+                      flowStep === step.id ? 'active' : flowStep > step.id ? 'done' : ''
+                    }`}
+                  >
+                    {step.label}
+                  </span>
+                </Fragment>
+              ))}
+            </div>
+          ) : (
+            <div className="flow-stepper" aria-label="Contact section">
+              <span className="flow-step active">Contact &amp; Support</span>
+            </div>
+          )}
 
           <div className="toolbar-actions">
-            <button
-              type="button"
-              className="btn btn-icon"
-              disabled={editHistory.length === 0 || isBusy}
-              title="Undo last edit (Ctrl/Cmd+Z)"
-              onClick={handleUndoEdit}
-            >
-              <Undo2 size={15} strokeWidth={1.6} />
-            </button>
+            {activePage === 'studio' ? (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-icon"
+                  disabled={editHistory.length === 0 || isBusy}
+                  title="Undo last edit (Ctrl/Cmd+Z)"
+                  onClick={handleUndoEdit}
+                >
+                  <Undo2 size={15} strokeWidth={1.6} />
+                </button>
 
-            <button
-              type="button"
-              className="btn"
-              disabled={isBusy}
-              title="Grant read/write permission to a folder on any drive for cache & output"
-              onClick={handleGrantFolderAccess}
-            >
-              <FolderOpen size={14} strokeWidth={1.5} />
-              <span className="desktop-only">
-                {cacheFolderName ? `Cache: ${cacheFolderName}` : 'Cache Folder'}
-              </span>
-            </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={isBusy}
+                  title="Grant read/write permission to a folder on any drive for cache & output"
+                  onClick={handleGrantFolderAccess}
+                >
+                  <FolderOpen size={14} strokeWidth={1.5} />
+                  <span className="desktop-only">
+                    {cacheFolderName ? `Cache: ${cacheFolderName}` : 'Cache Folder'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  className="btn btn-contact-nav"
+                  title="Contact, Report a Bug, Share an Idea, or Donate"
+                  onClick={() => navigateToPage('contact')}
+                >
+                  <Mail size={14} strokeWidth={1.6} />
+                  <span>Contact</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-contact-nav active"
+                title={`Return to ${APP_NAME} workspace`}
+                onClick={() => navigateToPage('studio')}
+              >
+                <ArrowLeft size={14} strokeWidth={1.7} />
+                <span>Back to App</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -1482,7 +1556,7 @@ export function App() {
               )}
             </button>
 
-            {!rightOpen && (
+            {activePage === 'studio' && !rightOpen && (
               <button
                 type="button"
                 className="btn btn-icon desktop-only"
@@ -1496,7 +1570,11 @@ export function App() {
         </header>
       </div>
 
-      {errorBanner && (
+      {activePage === 'contact' ? (
+        <ContactPage />
+      ) : (
+        <>
+          {errorBanner && (
         <div className="banner-error" role="alert">
           <span>{errorBanner}</span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
@@ -1916,6 +1994,8 @@ export function App() {
           setMobileTab(tab);
         }}
       />
+        </>
+      )}
     </div>
   );
 }
