@@ -4,7 +4,7 @@
 
 Pegasi aligns and combines multiple night-sky exposures to reduce noise and reveal faint detail. All processing happens on your own device: your photos are never sent to a server.
 
-Live: [https://stack.skyfov.space](https://pegasi-eight.vercel.app/)
+Live: [https://pegasi.space](https://pegasi.com)
 
 ## Features
 
