@@ -106,7 +106,8 @@ export const ContactPage: React.FC = () => {
   const [attachments, setAttachments] = useState<AttachedFile[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [formSubmitted, setFormSubmitted] = useState(false);
+  const [formSubmitting, setFormSubmitting] = useState(false);
+  const [formSuccessMsg, setFormSuccessMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const attachmentsRef = useRef<AttachedFile[]>([]);
 
@@ -383,9 +384,10 @@ export const ContactPage: React.FC = () => {
     return lines.join('\n');
   };
 
-  const handleFeedbackSubmit = (e: React.FormEvent) => {
+  const handleFeedbackSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
+    setFormSuccessMsg(null);
 
     if (!title.trim()) {
       setFormError('Please enter a short title.');
@@ -400,11 +402,69 @@ export const ContactPage: React.FC = () => {
       return;
     }
 
+    const webhookUrl = CONTACT_INFO.feedbackWebhookUrl;
+    if (webhookUrl) {
+      setFormSubmitting(true);
+      try {
+        const formData = new FormData();
+        formData.append(
+          'form_name',
+          feedbackKind === 'bug' ? `${APP_NAME} Bug Report` : `${APP_NAME} Feature Idea`
+        );
+        formData.append('name', name.trim() || 'Anonymous');
+        if (email.trim()) formData.append('email', email.trim());
+        formData.append('title', title.trim());
+        formData.append('description', description.trim());
+        formData.append('source_url', window.location.href);
+        formData.append('_gotcha', '');
+
+        for (const att of attachments) {
+          formData.append('attachments', att.file, att.file.name);
+        }
+
+        const res = await fetch(webhookUrl, {
+          method: 'POST',
+          body: formData,
+        });
+
+        const data = (await res.json().catch(() => null)) as {
+          success?: boolean;
+          message?: string;
+          submission_id?: string;
+          attachments_count?: number;
+        } | null;
+
+        if (!res.ok || data?.success === false) {
+          throw new Error(data?.message || `Server responded with ${res.status}`);
+        }
+
+        const attNote =
+          attachments.length > 0 ? ` with ${attachments.length} file(s)` : '';
+        handleResetFeedback();
+        setFormSuccessMsg(
+          `Sent directly to ${APP_NAME} Inbox${attNote}!`
+        );
+      } catch (err) {
+        setFormError(
+          err instanceof Error
+            ? `Could not send to webhook: ${err.message}. You can retry or use GitHub Issue.`
+            : 'Could not send to webhook. You can retry or use GitHub Issue.'
+        );
+      } finally {
+        setFormSubmitting(false);
+      }
+      return;
+    }
+
     const prefix = feedbackKind === 'bug' ? '[Bug]' : '[Idea]';
     const subject = encodeURIComponent(`${prefix} ${APP_NAME}: ${title.trim()}`);
     const body = encodeURIComponent(buildReportBody());
     window.location.href = `mailto:${CONTACT_INFO.email}?subject=${subject}&body=${body}`;
-    setFormSubmitted(true);
+    setFormSuccessMsg(
+      `Draft opened in your email client${
+        attachments.length > 0 ? ' — remember to attach your selected file(s).' : '.'
+      }`
+    );
   };
 
   const handleOpenGithubIssue = () => {
@@ -429,7 +489,7 @@ export const ContactPage: React.FC = () => {
     setDescription('');
     setAttachments([]);
     setFormError(null);
-    setFormSubmitted(false);
+    setFormSuccessMsg(null);
   };
 
   const handleToggleCurrency = () => {
@@ -681,7 +741,7 @@ export const ContactPage: React.FC = () => {
                 value={feedbackKind}
                 onChange={(val) => {
                   setFeedbackKind(val);
-                  setFormSubmitted(false);
+                  setFormSuccessMsg(null);
                 }}
                 options={[
                   {
@@ -798,7 +858,7 @@ export const ContactPage: React.FC = () => {
                   ref={fileInputRef}
                   type="file"
                   multiple
-                  accept="image/*,.tif,.tiff,.pdf,.txt,.log,.json"
+                  accept="image/jpeg,image/png,image/webp,image/gif,.pdf,.txt,.csv,.doc,.docx,.xls,.xlsx,.zip"
                   style={{ display: 'none' }}
                   onChange={(e) => {
                     if (e.target.files) addFiles(e.target.files);
@@ -851,26 +911,31 @@ export const ContactPage: React.FC = () => {
               </div>
             )}
 
-            {formSubmitted && (
+            {formSuccessMsg && (
               <div className="contact-inline-success" role="status">
-                <span>
-                  Draft opened in your email client
-                  {attachments.length > 0 ? ' — remember to attach your selected file(s).' : '.'}
-                </span>
+                <span>{formSuccessMsg}</span>
                 <button
                   type="button"
                   className="contact-inline-link"
-                  onClick={handleResetFeedback}
+                  onClick={() => setFormSuccessMsg(null)}
                 >
-                  Clear
+                  Dismiss
                 </button>
               </div>
             )}
 
             <div className="contact-form-actions">
-              <button type="submit" className="btn btn-primary contact-submit-btn">
+              <button
+                type="submit"
+                disabled={formSubmitting}
+                className="btn btn-primary contact-submit-btn"
+              >
                 <Send size={14} strokeWidth={1.8} />
-                {feedbackKind === 'bug' ? 'Send Bug Report' : 'Submit Idea'}
+                {formSubmitting
+                  ? 'Sending…'
+                  : feedbackKind === 'bug'
+                    ? 'Send Bug Report'
+                    : 'Submit Idea'}
               </button>
               <button
                 type="button"

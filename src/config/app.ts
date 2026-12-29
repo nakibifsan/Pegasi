@@ -21,6 +21,13 @@ export const CONTACT_INFO = {
   githubUrl: 'https://github.com/nakibifsan/',
   githubHandle: 'github.com/nakibifsan',
   repoIssuesUrl: 'https://github.com/nakibifsan/Pegasi/issues/new',
+  /**
+   * SMS-to-Webhook public form endpoint (e.g. "https://your-server.com/forms/submit/YOUR_CHANNEL_KEY").
+   * Can also be set via VITE_FEEDBACK_WEBHOOK_URL in .env / hosting environment variables.
+   */
+  feedbackWebhookUrl:
+    (import.meta.env.VITE_FEEDBACK_WEBHOOK_URL as string | undefined)?.trim() ||
+    'https://sms-to-webhook.onrender.com/forms/submit/pegasi',
   donationUrl: 'https://www.supportkori.com/nakibifsan',
   supportKoriUnitBdt: 100,
   defaultUsdToBdtRate: 122,
