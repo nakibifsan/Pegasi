@@ -73,9 +73,43 @@ export function combineMedianStrip(
 }
 
 /**
+ * Computes additive per-frame, per-channel offsets so every frame's background
+ * matches the session median background for that channel before sigma rejection.
+ * Returned layout: `offsets[frameIdx * channels + c]`.
+ */
+export function computeFrameBackgroundOffsets(
+  bgPerChannelList: number[][],
+  channels: number
+): Float32Array {
+  const frameCount = bgPerChannelList.length;
+  const offsets = new Float32Array(frameCount * channels);
+  if (frameCount <= 1) return offsets;
+
+  for (let c = 0; c < channels; c++) {
+    const vals = bgPerChannelList
+      .map((bg) => (c < bg.length ? bg[c] : bg[0] ?? 0))
+      .sort((a, b) => a - b);
+    const mid = vals.length >> 1;
+    const target = (vals.length & 1) === 1 ? vals[mid] : 0.5 * (vals[mid - 1] + vals[mid]);
+
+    for (let f = 0; f < frameCount; f++) {
+      const bg = bgPerChannelList[f];
+      const v = c < bg.length ? bg[c] : bg[0] ?? 0;
+      offsets[f * channels + c] = target - v;
+    }
+  }
+
+  return offsets;
+}
+
+/**
  * Computes per-pixel iterative Kappa-Sigma clipping across all valid frames in `cube`.
- * Uses the median as the robust center and sample standard deviation for rejection,
- * then averages the remaining inliers.
+ * - Optional `frameBgOffsets` (layout: `frameCount * channels`) normalizes background
+ *   between frames before rejection.
+ * - Uses the median as the robust center and MAD-based sigma (`1.4826 * MAD`)
+ *   per pixel and per channel.
+ * - Supports separate `kappaLow` and `kappaHigh` rejection thresholds.
+ * - Averages the remaining inliers.
  */
 export function combineKappaSigmaStrip(
   cube: Uint16Array,
@@ -83,13 +117,16 @@ export function combineKappaSigmaStrip(
   frameCount: number,
   stripPixels: number,
   channels: number,
-  kappa: number,
+  kappaLow: number,
   iterations: number,
-  out: Float32Array
+  out: Float32Array,
+  kappaHigh = kappaLow,
+  frameBgOffsets?: Float32Array
 ): void {
   const stripFloats = stripPixels * channels;
   const vals = new Float32Array(frameCount);
   const sorted = new Float32Array(frameCount);
+  const devs = new Float32Array(frameCount);
 
   for (let p = 0; p < stripPixels; p++) {
     for (let c = 0; c < channels; c++) {
@@ -97,7 +134,11 @@ export function combineKappaSigmaStrip(
       const sampleOffset = p * channels + c;
       for (let f = 0; f < frameCount; f++) {
         if (validCube[f * stripPixels + p]) {
-          vals[n++] = cube[f * stripFloats + sampleOffset] * INV_65535;
+          let v = cube[f * stripFloats + sampleOffset] * INV_65535;
+          if (frameBgOffsets) {
+            v += frameBgOffsets[f * channels + c];
+          }
+          vals[n++] = v < 0 ? 0 : v > 1 ? 1 : v;
         }
       }
 
@@ -119,31 +160,34 @@ export function combineKappaSigmaStrip(
 
         // Compute median as robust center
         sorted.set(vals.subarray(0, curLen), 0);
-        sorted.subarray(0, curLen).sort();
+        const sSlice = sorted.subarray(0, curLen);
+        sSlice.sort();
         const mid = curLen >> 1;
         const center =
           (curLen & 1) === 1
-            ? sorted[mid]
-            : 0.5 * (sorted[mid - 1] + sorted[mid]);
+            ? sSlice[mid]
+            : 0.5 * (sSlice[mid - 1] + sSlice[mid]);
 
-        // Compute mean and sample standard deviation
-        let sum = 0;
-        for (let i = 0; i < curLen; i++) sum += vals[i];
-        const mean = sum / curLen;
-
-        let sqDiff = 0;
+        // Compute MAD-based robust sigma (1.4826 * MAD)
         for (let i = 0; i < curLen; i++) {
-          const d = vals[i] - mean;
-          sqDiff += d * d;
+          devs[i] = Math.abs(vals[i] - center);
         }
-        const sigma = Math.sqrt(sqDiff / (curLen - 1));
+        const dSlice = devs.subarray(0, curLen);
+        dSlice.sort();
+        const mad =
+          (curLen & 1) === 1
+            ? dSlice[mid]
+            : 0.5 * (dSlice[mid - 1] + dSlice[mid]);
+        const sigma = 1.4826 * mad;
         if (sigma <= 1e-7) break;
 
-        const limit = kappa * sigma;
+        const loBound = center - kappaLow * sigma;
+        const hiBound = center + kappaHigh * sigma;
         let kept = 0;
         for (let i = 0; i < curLen; i++) {
-          if (Math.abs(vals[i] - center) <= limit) {
-            vals[kept++] = vals[i];
+          const v = vals[i];
+          if (v >= loBound && v <= hiBound) {
+            vals[kept++] = v;
           }
         }
 

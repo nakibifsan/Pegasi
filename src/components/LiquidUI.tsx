@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { motion } from 'framer-motion';
 
 export const SPRING_SNAPPY = {
@@ -19,6 +19,7 @@ export interface SegmentedOption<T extends string> {
   label: React.ReactNode;
   disabled?: boolean;
   title?: string;
+  className?: string;
 }
 
 interface SegmentedControlProps<T extends string> {
@@ -38,6 +39,8 @@ export function SegmentedControl<T extends string>({
   onChange,
   style,
 }: SegmentedControlProps<T>) {
+  const instanceId = useId();
+  const effectiveLayoutId = `${layoutId}-${instanceId}`;
   return (
     <div className="segmented" style={style}>
       {options.map((opt) => {
@@ -49,12 +52,12 @@ export function SegmentedControl<T extends string>({
             type="button"
             title={opt.title}
             disabled={isDisabled}
-            className={`segmented-item ${active ? 'active' : ''}`}
+            className={`segmented-item ${active ? 'active' : ''}${opt.className ? ` ${opt.className}` : ''}`}
             onClick={() => !isDisabled && onChange(opt.id)}
           >
             {active && (
               <motion.span
-                layoutId={layoutId}
+                layoutId={effectiveLayoutId}
                 className="segmented-indicator"
                 transition={SPRING_SNAPPY}
               />

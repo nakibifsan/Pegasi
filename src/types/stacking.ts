@@ -12,6 +12,30 @@ export type GroundStackMode = 'stack' | 'reference-only';
 
 export type ThemeMode = 'dark' | 'light';
 
+export type QualitySensitivity = 'relaxed' | 'normal' | 'strict';
+
+export type QualityFlag = 'good' | 'check' | 'bad';
+
+export interface FrameQualityMetrics {
+  starCount: number;
+  medianFwhm: number | null;
+  medianEccentricity: number | null;
+  medianAngleDeg: number | null;
+  angleCoherence: number | null;
+  bgLevel: number;
+  bgNoise: number;
+  bgPerChannel: number[];
+  matchedStarRatio: number | null;
+  alignmentErrorPx: number | null;
+  alignmentFailed: boolean;
+}
+
+export interface FrameQualityResult {
+  flag: QualityFlag;
+  reasons: string[];
+  score: number;
+}
+
 /**
  * 2D transform mapping reference frame coordinates (x, y)
  * to source frame coordinates (sx, sy) for backward-mapping warp.
@@ -45,6 +69,8 @@ export interface DetectedStar {
   flux: number;
   peak: number;
   fwhm: number;
+  eccentricity?: number;
+  angleRad?: number;
 }
 
 export interface ColorMetadata {
@@ -73,12 +99,16 @@ export interface FrameItem {
   name: string;
   size: number;
   included: boolean;
+  /** Manual user override: null = automatic quality selection, true/false = user forced */
+  manualIncluded: boolean | null;
   isReference: boolean;
   status: 'pending' | 'analyzing' | 'ready' | 'error';
   error?: string;
   metadata?: FrameMetadata;
   starCount: number | null;
   fwhm: number | null;
+  qualityMetrics?: FrameQualityMetrics;
+  quality?: FrameQualityResult;
   transform: Transform2D | null;
   inliers: number | null;
   residualPx: number | null;
@@ -96,7 +126,12 @@ export interface StackSettings {
   interpolation: InterpolationMethod;
   stackMethod: StackMethod;
   kappa: number;
+  kappaLow: number;
+  kappaHigh: number;
   kappaIterations: number;
+  qualitySensitivity: QualitySensitivity;
+  excludeRedFrames: boolean;
+  stackBestPercent: number;
   distortionCorrection: DistortionMode;
   freezeGround: boolean;
   groundMode: GroundStackMode;

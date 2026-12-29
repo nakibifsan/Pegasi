@@ -1,7 +1,14 @@
 import React from 'react';
 import { motion } from 'framer-motion';
-import { Crop, Download, Eraser, FlipHorizontal, Layers, Paintbrush, Slash, Sparkles, Undo2, X } from 'lucide-react';
-import type { DistortionMode, GroundStackMode, InterpolationMethod, StackMethod, StackSettings } from '../types/stacking';
+import { Crop, Download, Eraser, FlipHorizontal, Layers, Paintbrush, RefreshCw, Slash, Sparkles, Undo2, X } from 'lucide-react';
+import type {
+  DistortionMode,
+  GroundStackMode,
+  InterpolationMethod,
+  QualitySensitivity,
+  StackMethod,
+  StackSettings,
+} from '../types/stacking';
 import { LiquidToggle, SegmentedControl, SPRING_SNAPPY } from './LiquidUI';
 
 export type FreezeMaskTool = 'paint' | 'erase' | 'horizon';
@@ -11,6 +18,10 @@ interface SettingsPanelProps {
   canStack: boolean;
   isBusy: boolean;
   hasStackedResult: boolean;
+  readyFrameCount: number;
+  includedFrameCount: number;
+  badFrameCount: number;
+  checkFrameCount: number;
   maskTool: FreezeMaskTool;
   maskBrushSize: number;
   showMaskOverlay: boolean;
@@ -21,11 +32,17 @@ interface SettingsPanelProps {
   onInvertMask: () => void;
   onUndoMask: () => void;
   onUpdateSettings: (patch: Partial<StackSettings>) => void;
+  onAnalyzeQuality: () => void;
   onOpenBackgroundExtraction: () => void;
   onOpenCrop: () => void;
   onExport: () => void;
   onStartStack: () => void;
   onClose?: () => void;
+  appVersion: string;
+  showUpdateCheck: boolean;
+  isCheckingUpdates: boolean;
+  updateCheckMessage: string | null;
+  onCheckForUpdates: () => void;
 }
 
 export const SettingsPanel: React.FC<SettingsPanelProps> = ({
@@ -33,6 +50,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   canStack,
   isBusy,
   hasStackedResult,
+  readyFrameCount,
+  includedFrameCount,
+  badFrameCount,
+  checkFrameCount,
   maskTool,
   maskBrushSize,
   showMaskOverlay,
@@ -43,11 +64,17 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   onInvertMask,
   onUndoMask,
   onUpdateSettings,
+  onAnalyzeQuality,
   onOpenBackgroundExtraction,
   onOpenCrop,
   onExport,
   onStartStack,
   onClose,
+  appVersion,
+  showUpdateCheck,
+  isCheckingUpdates,
+  updateCheckMessage,
+  onCheckForUpdates,
 }) => {
   return (
     <aside className="panel panel-animate" aria-label="Settings">
@@ -77,28 +104,50 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             options={[
               { id: 'average', label: 'Average' },
               { id: 'median', label: 'Median' },
-              { id: 'kappa-sigma', label: 'Kappa-σ' },
+              { id: 'kappa-sigma', label: 'Sigma' },
             ]}
           />
         </div>
 
         {settings.stackMethod === 'kappa-sigma' && (
           <div className="setting-group">
-            <div className="number-row">
-              <span className="toggle-label">Kappa (σ)</span>
+            <div style={{ marginBottom: 8 }}>
+              <div className="number-row" style={{ padding: '2px 0' }}>
+                <span className="toggle-label">Low Sigma (σ)</span>
+                <span style={{ fontSize: 11, color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
+                  {settings.kappaLow.toFixed(1)}
+                </span>
+              </div>
               <input
-                type="number"
-                className="number-input"
+                type="range"
                 min={1.0}
                 max={6.0}
                 step={0.1}
                 disabled={isBusy}
-                value={settings.kappa}
-                onChange={(e) =>
-                  onUpdateSettings({
-                    kappa: Math.max(1.0, Math.min(6.0, Number(e.target.value) || 2.5)),
-                  })
-                }
+                value={settings.kappaLow}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  onUpdateSettings({ kappaLow: v, kappa: v });
+                }}
+                style={{ width: '100%', accentColor: 'var(--accent)' }}
+              />
+            </div>
+            <div style={{ marginBottom: 8 }}>
+              <div className="number-row" style={{ padding: '2px 0' }}>
+                <span className="toggle-label">High Sigma (σ)</span>
+                <span style={{ fontSize: 11, color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
+                  {settings.kappaHigh.toFixed(1)}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={1.0}
+                max={6.0}
+                step={0.1}
+                disabled={isBusy}
+                value={settings.kappaHigh}
+                onChange={(e) => onUpdateSettings({ kappaHigh: Number(e.target.value) })}
+                style={{ width: '100%', accentColor: 'var(--accent)' }}
               />
             </div>
             <div className="number-row">
@@ -118,8 +167,112 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 }
               />
             </div>
+            {includedFrameCount > 0 && includedFrameCount < 8 && (
+              <div
+                role="alert"
+                style={{
+                  marginTop: 8,
+                  padding: '7px 10px',
+                  borderRadius: 'var(--radius-sm)',
+                  background: 'rgba(255, 214, 10, 0.12)',
+                  border: '1px solid rgba(255, 214, 10, 0.35)',
+                  color: 'var(--warning)',
+                  fontSize: 11,
+                  lineHeight: 1.4,
+                }}
+              >
+                Fewer than 8 frames selected ({includedFrameCount}). Sigma clipping rejection may be unreliable.
+              </div>
+            )}
           </div>
         )}
+
+        <div className="setting-group">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 7 }}>
+            <span className="setting-label" style={{ marginBottom: 0 }}>Frame Quality</span>
+            {readyFrameCount > 0 && (
+              <button
+                type="button"
+                className="btn"
+                disabled={isBusy}
+                style={{ height: 22, padding: '0 8px', fontSize: 10.5 }}
+                onClick={onAnalyzeQuality}
+              >
+                Re-check
+              </button>
+            )}
+          </div>
+          <SegmentedControl
+            layoutId="quality-sensitivity-seg"
+            disabled={isBusy}
+            value={settings.qualitySensitivity}
+            onChange={(s: QualitySensitivity) => onUpdateSettings({ qualitySensitivity: s })}
+            options={[
+              { id: 'relaxed', label: 'Good' },
+              { id: 'normal', label: 'Normal' },
+              { id: 'strict', label: 'Best' },
+            ]}
+          />
+          <div style={{ marginTop: 8 }}>
+            <LiquidToggle
+              label="Exclude bad frames"
+              checked={settings.excludeRedFrames}
+              disabled={isBusy}
+              hint="Auto-exclude strongly flagged Bad frames (manual choices always win)"
+              onChange={(v) => onUpdateSettings({ excludeRedFrames: v })}
+            />
+          </div>
+          <div style={{ marginTop: 4 }}>
+            <div className="number-row" style={{ padding: '2px 0' }}>
+              <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Stack best %</span>
+              <span
+                style={{
+                  fontSize: 11,
+                  color: 'var(--text-secondary)',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                {settings.stackBestPercent}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={10}
+              max={100}
+              step={5}
+              disabled={isBusy}
+              value={settings.stackBestPercent}
+              onChange={(e) => onUpdateSettings({ stackBestPercent: Number(e.target.value) })}
+              style={{ width: '100%', accentColor: 'var(--accent)' }}
+            />
+            {readyFrameCount > 0 && (
+              <div
+                style={{
+                  marginTop: 4,
+                  fontSize: 11,
+                  color: 'var(--text-secondary)',
+                  fontVariantNumeric: 'tabular-nums',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <span>
+                  Using {includedFrameCount} of {readyFrameCount} frames
+                </span>
+                {(badFrameCount > 0 || checkFrameCount > 0) && (
+                  <span style={{ display: 'inline-flex', gap: 6 }}>
+                    {badFrameCount > 0 && (
+                      <span style={{ color: 'var(--danger)' }}>{badFrameCount} bad</span>
+                    )}
+                    {checkFrameCount > 0 && (
+                      <span style={{ color: 'var(--warning)' }}>{checkFrameCount} check</span>
+                    )}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
 
         <div className="setting-group">
           <span className="setting-label">Resampling</span>
@@ -386,6 +539,48 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               </button>
             </div>
           </div>
+
+          {showUpdateCheck && (
+            <div
+              style={{
+                marginTop: 14,
+                paddingTop: 12,
+                borderTop: '1px solid var(--border-subtle)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
+                  Version v{appVersion.replace(/^[vV]/, '')}
+                </span>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={isCheckingUpdates}
+                  style={{ height: 28, padding: '0 10px', fontSize: 11.5 }}
+                  onClick={onCheckForUpdates}
+                >
+                  <RefreshCw size={12} strokeWidth={1.7} />
+                  {isCheckingUpdates ? 'Checking…' : 'Check for updates'}
+                </button>
+              </div>
+              {updateCheckMessage && (
+                <div
+                  role="status"
+                  style={{
+                    fontSize: 11,
+                    color: updateCheckMessage.includes("Couldn't")
+                      ? 'var(--danger)'
+                      : 'var(--success)',
+                  }}
+                >
+                  {updateCheckMessage}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 

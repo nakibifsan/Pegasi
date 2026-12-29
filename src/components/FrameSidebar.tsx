@@ -165,8 +165,26 @@ export const FrameSidebar: React.FC<FrameSidebarProps> = ({
                 </button>
 
                 <div className="frame-info">
-                  <div className="frame-name" title={frame.name}>
-                    {frame.name}
+                  <div className="frame-name" title={frame.name} style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {frame.name}
+                    </span>
+                    {frame.quality?.flag === 'bad' && (
+                      <span
+                        className="quality-badge quality-bad"
+                        title={frame.quality.reasons.join(' · ') || 'Poor quality frame'}
+                      >
+                        Bad
+                      </span>
+                    )}
+                    {frame.quality?.flag === 'check' && (
+                      <span
+                        className="quality-badge quality-check"
+                        title={frame.quality.reasons.join(' · ') || 'Borderline quality frame'}
+                      >
+                        Check
+                      </span>
+                    )}
                   </div>
                   <div className="frame-meta">
                     {frame.status === 'analyzing' && <span>Analyzing…</span>}
@@ -183,9 +201,23 @@ export const FrameSidebar: React.FC<FrameSidebarProps> = ({
                         {frame.fwhm !== null && (
                           <span>FWHM {frame.fwhm.toFixed(2)}px</span>
                         )}
+                        {frame.qualityMetrics?.medianEccentricity != null &&
+                          frame.qualityMetrics.medianEccentricity >= 0.45 && (
+                            <span>ecc {frame.qualityMetrics.medianEccentricity.toFixed(2)}</span>
+                          )}
                       </>
                     )}
                   </div>
+                  {frame.quality && frame.quality.reasons.length > 0 && (
+                    <div
+                      className={`quality-reason ${
+                        frame.quality.flag === 'bad' ? 'quality-reason-bad' : 'quality-reason-check'
+                      }`}
+                      title={frame.quality.reasons.join(' · ')}
+                    >
+                      {frame.quality.reasons[0]}
+                    </div>
+                  )}
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>

@@ -4,6 +4,9 @@ export interface StarDetectionResult {
   stars: DetectedStar[];
   totalCount: number;
   medianFwhm: number | null;
+  medianEccentricity: number | null;
+  medianAngleDeg: number | null;
+  angleCoherence: number | null;
 }
 
 /**
@@ -49,13 +52,16 @@ export function detectStarsInStrip(
   globalRowOffset: number,
   validLocalStart: number,
   validLocalEnd: number,
-  thresholdSigma = 5.0
+  thresholdSigma = 5.0,
+  skyMask?: Uint8Array
 ): DetectedStar[] {
-  // Sample every 4th pixel in X and Y for fast background estimation
+  // Sample every 4th pixel in X and Y for fast background estimation (sky-only if mask provided)
   const sampleList: number[] = [];
   for (let y = 0; y < height; y += 4) {
     const rowOff = y * width;
+    const globalY = globalRowOffset + y;
     for (let x = 0; x < width; x += 4) {
+      if (skyMask && skyMask[globalY * width + x] <= 127) continue;
       sampleList.push(lum[rowOff + x]);
     }
   }
@@ -68,7 +74,9 @@ export function detectStarsInStrip(
 
   for (let y = Math.max(margin, validLocalStart); y < Math.min(height - margin, validLocalEnd); y++) {
     const rowOff = y * width;
+    const globalY = globalRowOffset + y;
     for (let x = margin; x < width - margin; x++) {
+      if (skyMask && skyMask[globalY * width + x] <= 127) continue;
       const val = lum[rowOff + x];
       if (val <= threshold) continue;
 
@@ -89,19 +97,58 @@ export function detectStarsInStrip(
       }
       if (!isMax || brightNeighbors < 2) continue;
 
-      // Estimate local background from ring at radius 5..6
+      // Estimate local background from ring at radius 5..6 & reject straight trails/streaks
       let ringSum = 0;
       let ringCount = 0;
+      const ringBrightThresh = bg + 4.0 * sigma;
+      const brightRing: Array<{ dx: number; dy: number }> = [];
       for (let dy = -6; dy <= 6; dy++) {
         const nRow = (y + dy) * width;
         for (let dx = -6; dx <= 6; dx++) {
           const r2 = dx * dx + dy * dy;
           if (r2 >= 25 && r2 <= 36) {
-            ringSum += lum[nRow + x + dx];
+            const rv = lum[nRow + x + dx];
+            ringSum += rv;
             ringCount++;
+            if (rv > ringBrightThresh) {
+              brightRing.push({ dx, dy });
+            }
           }
         }
       }
+      // Reject candidates lying on a thin continuous linear streak (satellite/airplane trail)
+      // where bright pixels cross opposite sides of the surrounding ring (~160-180° apart)
+      // while the rest of the ring stays mostly dark.
+      let isTrail = false;
+      if (brightRing.length >= 2 && brightRing.length <= 12) {
+        for (let a = 0; a < brightRing.length && !isTrail; a++) {
+          const pa = brightRing[a];
+          const la = Math.hypot(pa.dx, pa.dy);
+          for (let b = a + 1; b < brightRing.length; b++) {
+            const pb = brightRing[b];
+            const lb = Math.hypot(pb.dx, pb.dy);
+            const dot = (pa.dx * pb.dx + pa.dy * pb.dy) / (la * lb);
+            if (dot < -0.9) {
+              // Check perpendicular direction at radius 3 is near background
+              const ux = (pa.dx / la - pb.dx / lb) * 0.5;
+              const uy = (pa.dy / la - pb.dy / lb) * 0.5;
+              const ul = Math.hypot(ux, uy) || 1;
+              const px = Math.round(x + (-uy / ul) * 3);
+              const py = Math.round(y + (ux / ul) * 3);
+              const qx = Math.round(x - (-uy / ul) * 3);
+              const qy = Math.round(y - (ux / ul) * 3);
+              const perp1 = lum[py * width + px];
+              const perp2 = lum[qy * width + qx];
+              if (perp1 < bg + 3.0 * sigma && perp2 < bg + 3.0 * sigma) {
+                isTrail = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+      if (isTrail) continue;
+
       const localBg = ringCount > 0 ? ringSum / ringCount : bg;
       const peakAboveBg = val - localBg;
       if (peakAboveBg <= thresholdSigma * sigma * 0.6) continue;
@@ -128,8 +175,10 @@ export function detectStarsInStrip(
       const cx = sumX / sumI;
       const cy = sumY / sumI;
 
-      // Second moment for FWHM
-      let m2 = 0;
+      // Second central moments for FWHM, eccentricity, and elongation angle
+      let mxx = 0;
+      let myy = 0;
+      let mxy = 0;
       for (let dy = -4; dy <= 4; dy++) {
         const nRow = (y + dy) * width;
         for (let dx = -4; dx <= 4; dx++) {
@@ -138,11 +187,24 @@ export function detectStarsInStrip(
           if (intensity > cut) {
             const ddx = x + dx - cx;
             const ddy = y + dy - cy;
-            m2 += intensity * (ddx * ddx + ddy * ddy);
+            mxx += intensity * ddx * ddx;
+            myy += intensity * ddy * ddy;
+            mxy += intensity * ddx * ddy;
           }
         }
       }
-      const sigmaEst = Math.sqrt(Math.max(0.1, m2 / (2 * sumI)));
+      mxx /= sumI;
+      myy /= sumI;
+      mxy /= sumI;
+      const trace = mxx + myy;
+      const diff = mxx - myy;
+      const disc = Math.sqrt(diff * diff + 4 * mxy * mxy);
+      const lambda1 = 0.5 * (trace + disc);
+      const lambda2 = Math.max(0, 0.5 * (trace - disc));
+      const eccentricity = lambda1 > 1e-6 ? Math.sqrt(Math.max(0, 1 - lambda2 / lambda1)) : 0;
+      const angleRad = 0.5 * Math.atan2(2 * mxy, diff);
+
+      const sigmaEst = Math.sqrt(Math.max(0.1, trace / 2));
       const fwhm = 2.35482 * sigmaEst;
       if (fwhm < 0.8 || fwhm > 25) continue;
 
@@ -152,6 +214,8 @@ export function detectStarsInStrip(
         flux: sumI,
         peak: peakAboveBg,
         fwhm,
+        eccentricity,
+        angleRad,
       });
     }
   }
@@ -184,16 +248,47 @@ export function finalizeStarList(allStars: DetectedStar[], maxStars = 80): StarD
 
   const totalCount = kept.length;
   let medianFwhm: number | null = null;
+  let medianEccentricity: number | null = null;
+  let medianAngleDeg: number | null = null;
+  let angleCoherence: number | null = null;
+
   if (kept.length > 0) {
     const fwhms = kept.map((s) => s.fwhm).sort((a, b) => a - b);
     const mid = fwhms.length >> 1;
     medianFwhm = fwhms.length % 2 === 0 ? 0.5 * (fwhms[mid - 1] + fwhms[mid]) : fwhms[mid];
+
+    const eccs = kept
+      .map((s) => s.eccentricity)
+      .filter((e): e is number => typeof e === 'number' && Number.isFinite(e))
+      .sort((a, b) => a - b);
+    if (eccs.length > 0) {
+      const emid = eccs.length >> 1;
+      medianEccentricity =
+        eccs.length % 2 === 0 ? 0.5 * (eccs[emid - 1] + eccs[emid]) : eccs[emid];
+    }
+
+    const angled = kept.filter(
+      (s) => typeof s.angleRad === 'number' && Number.isFinite(s.angleRad)
+    );
+    if (angled.length > 0) {
+      let sumCos = 0;
+      let sumSin = 0;
+      for (const s of angled) {
+        sumCos += Math.cos(2 * s.angleRad!);
+        sumSin += Math.sin(2 * s.angleRad!);
+      }
+      angleCoherence = Math.hypot(sumCos, sumSin) / angled.length;
+      medianAngleDeg = (0.5 * Math.atan2(sumSin, sumCos) * 180) / Math.PI;
+    }
   }
 
   return {
     stars: kept.slice(0, maxStars),
     totalCount,
     medianFwhm,
+    medianEccentricity,
+    medianAngleDeg,
+    angleCoherence,
   };
 }
 

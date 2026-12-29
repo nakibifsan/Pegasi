@@ -15,9 +15,11 @@ import {
   combineKappaSigmaStrip,
   combineMedianStrip,
   computeEffectiveStripHeight,
+  computeFrameBackgroundOffsets,
 } from '../core/astro/combine';
 import {
   detectStarsInStrip,
+  estimateBackgroundStats,
   finalizeStarList,
   toLuminance,
   type StarDetectionResult,
@@ -44,6 +46,9 @@ export interface AnalyzedFramePayload {
   metadata: FrameMetadata;
   opfsKey?: string;
   starResult: StarDetectionResult;
+  bgLevel: number;
+  bgNoise: number;
+  bgPerChannel: number[];
   preview: {
     width: number;
     height: number;
@@ -57,6 +62,7 @@ export interface StackFrameInput {
   metadata: FrameMetadata;
   opfsKey?: string;
   transform: Transform2D;
+  bgPerChannel?: number[];
 }
 
 export interface StackResultPayload {
@@ -105,7 +111,8 @@ const workerApi = {
     file: File,
     thresholdSigma: number,
     maxStars: number,
-    predecoded?: { metadata: FrameMetadata; opfsKey: string }
+    predecoded?: { metadata: FrameMetadata; opfsKey: string },
+    skyMask?: Uint8Array
   ): Promise<AnalyzedFramePayload> {
     let metadata: FrameMetadata;
     let tiffInfo: ParsedTiffInfo | undefined;
@@ -125,10 +132,17 @@ const workerApi = {
       }
     }
 
-    // Pass 1 star detection in 512-row strips with 16-row overlap to keep RAM low
+    // Only apply sky mask when its dimensions match this frame
+    const activeMask =
+      skyMask && skyMask.length === metadata.width * metadata.height ? skyMask : undefined;
+
+    // Pass 1 star detection & sky background sampling in 512-row strips with 16-row overlap
     const stripH = 512;
     const overlap = 16;
     const allStars: DetectedStar[] = [];
+    const bgLumSamples: number[] = [];
+    const bgChSamples: number[][] = Array.from({ length: metadata.channels }, () => []);
+    const bgStep = Math.max(4, Math.floor(Math.max(metadata.width, metadata.height) / 160));
 
     for (let y = 0; y < metadata.height; y += stripH) {
       if (cancelRequested) {
@@ -156,10 +170,30 @@ const workerApi = {
         readStart,
         validLocalStart,
         validLocalEnd,
-        thresholdSigma
+        thresholdSigma,
+        activeMask
       );
       allStars.push(...stripStars);
+
+      for (let ly = validLocalStart; ly < validLocalEnd; ly += bgStep) {
+        const globalY = readStart + ly;
+        const lumRowOff = ly * metadata.width;
+        const dataRowOff = lumRowOff * metadata.channels;
+        for (let x = 0; x < metadata.width; x += bgStep) {
+          if (activeMask && activeMask[globalY * metadata.width + x] <= 127) continue;
+          bgLumSamples.push(lum[lumRowOff + x]);
+          const pxOff = dataRowOff + x * metadata.channels;
+          for (let c = 0; c < metadata.channels; c++) {
+            bgChSamples[c].push(rowData[pxOff + c]);
+          }
+        }
+      }
     }
+
+    const bgStats = estimateBackgroundStats(new Float32Array(bgLumSamples));
+    const bgPerChannel = bgChSamples.map(
+      (arr) => estimateBackgroundStats(new Float32Array(arr)).median
+    );
 
     const starResult = finalizeStarList(allStars, maxStars);
     const preview = await buildDownsampledPreview(file, metadata, tiffInfo, opfsKey, 1200);
@@ -169,6 +203,9 @@ const workerApi = {
         metadata,
         opfsKey,
         starResult,
+        bgLevel: bgStats.median,
+        bgNoise: bgStats.sigma,
+        bgPerChannel,
         preview,
       },
       [preview.rgbFloat.buffer]
@@ -205,6 +242,18 @@ const workerApi = {
       width,
       channels
     );
+
+    // Pre-compute per-frame background normalization offsets for kappa-sigma clipping
+    const hasBgData = frames.every((f) => f.bgPerChannel && f.bgPerChannel.length > 0);
+    const frameBgOffsets =
+      settings.stackMethod === 'kappa-sigma' && hasBgData
+        ? computeFrameBackgroundOffsets(
+            frames.map((f) => f.bgPerChannel!),
+            channels
+          )
+        : undefined;
+    const kappaLow = settings.kappaLow ?? settings.kappa ?? 2.5;
+    const kappaHigh = settings.kappaHigh ?? settings.kappa ?? 2.5;
 
     // Pre-parse TIFF headers for direct-streaming frames
     const tiffInfos = new Map<string, ParsedTiffInfo>();
@@ -523,9 +572,11 @@ const workerApi = {
             frames.length,
             stripPixels,
             channels,
-            settings.kappa,
+            kappaLow,
             settings.kappaIterations,
-            stripOut
+            stripOut,
+            kappaHigh,
+            frameBgOffsets
           );
         } else {
           for (let p = 0; p < stripPixels; p++) {
@@ -564,9 +615,11 @@ const workerApi = {
               frames.length,
               stripPixels,
               channels,
-              settings.kappa,
+              kappaLow,
               settings.kappaIterations,
-              groundStrip
+              groundStrip,
+              kappaHigh,
+              frameBgOffsets
             );
           } else {
             for (let p = 0; p < stripPixels; p++) {

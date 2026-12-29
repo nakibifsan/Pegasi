@@ -14,6 +14,10 @@ import {
 import { APP_NAME, DEFAULT_STRIP_HEIGHT, MAX_ALIGNMENT_STARS } from './config/app';
 import { IDENTITY_TRANSFORM } from './core/astro/alignment';
 import {
+  evaluateSessionQuality,
+  resolveIncludedFrameIds,
+} from './core/astro/frameQuality';
+import {
   generateSampleGrid,
   measureSampleBox,
   type BackgroundExtractionConfig,
@@ -51,6 +55,15 @@ import {
   type StackedLayerView,
 } from './components/PreviewCanvas';
 import { SettingsPanel, type FreezeMaskTool } from './components/SettingsPanel';
+import { UpdateModal } from './components/UpdateModal';
+import {
+  checkForAppUpdate,
+  getInstalledVersion,
+  isNativeApp,
+  openExternalReleaseUrl,
+  snoozeUpdateVersion,
+  type ReleaseInfo,
+} from './core/updateChecker';
 import type {
   CalibrationType,
   DetectedStar,
@@ -142,11 +155,23 @@ export function App() {
   const [cacheFolderName, setCacheFolderName] = useState<string | null>(null);
   const [progress, setProgress] = useState<ProgressState>(INITIAL_PROGRESS);
 
+  // In-app GitHub Releases update notification state (native app only)
+  const nativeApp = isNativeApp();
+  const appVersion = getInstalledVersion();
+  const [availableUpdate, setAvailableUpdate] = useState<ReleaseInfo | null>(null);
+  const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
+  const [updateCheckMessage, setUpdateCheckMessage] = useState<string | null>(null);
+
   const [settings, setSettings] = useState<StackSettings>({
     interpolation: 'bilinear',
     stackMethod: 'average',
     kappa: 2.5,
+    kappaLow: 2.5,
+    kappaHigh: 2.5,
     kappaIterations: 5,
+    qualitySensitivity: 'normal',
+    excludeRedFrames: true,
+    stackBestPercent: 100,
     distortionCorrection: 'complex',
     freezeGround: false,
     groundMode: 'stack',
@@ -175,10 +200,52 @@ export function App() {
   const rawWorkerRef = useRef<Worker | null>(null);
   const starsMapRef = useRef<Map<string, DetectedStar[]>>(new Map());
   const cancelRef = useRef(false);
+  const analyzeQualityRef = useRef<(() => Promise<void>) | null>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
+
+  // Silent automatic update check on native app start (at most once every 6 hours, respects 3-day snooze)
+  useEffect(() => {
+    if (!nativeApp) return;
+    let active = true;
+    void checkForAppUpdate({ currentVersion: appVersion }).then((result) => {
+      if (!active) return;
+      if (result.status === 'update-available') {
+        setAvailableUpdate(result.release);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [appVersion, nativeApp]);
+
+  const handleCheckForUpdates = useCallback(async () => {
+    setIsCheckingUpdates(true);
+    setUpdateCheckMessage(null);
+    const result = await checkForAppUpdate({ currentVersion: appVersion, force: true });
+    setIsCheckingUpdates(false);
+    if (result.status === 'update-available') {
+      setAvailableUpdate(result.release);
+    } else if (result.status === 'up-to-date') {
+      setUpdateCheckMessage("You're up to date");
+    } else {
+      setUpdateCheckMessage("Couldn't check");
+    }
+  }, [appVersion]);
+
+  const handleUpdateNow = useCallback(() => {
+    if (!availableUpdate) return;
+    openExternalReleaseUrl(availableUpdate.htmlUrl);
+    setAvailableUpdate(null);
+  }, [availableUpdate]);
+
+  const handleUpdateLater = useCallback(() => {
+    if (!availableUpdate) return;
+    snoozeUpdateVersion(availableUpdate.tagName);
+    setAvailableUpdate(null);
+  }, [availableUpdate]);
 
   useEffect(() => {
     const syncRoute = () => {
@@ -244,6 +311,7 @@ export function App() {
         name: file.name,
         size: file.size,
         included: true,
+        manualIncluded: null,
         isReference: false,
         status: 'pending',
         starCount: null,
@@ -302,7 +370,8 @@ export function App() {
             item.file,
             settings.detectionThresholdSigma,
             settings.maxStars,
-            predecoded
+            predecoded,
+            settings.freezeGround && skyMaskRef.current ? skyMaskRef.current : undefined
           );
 
           starsMapRef.current.set(item.id, res.starResult.stars);
@@ -317,6 +386,19 @@ export function App() {
                     opfsKey: res.opfsKey,
                     starCount: res.starResult.totalCount,
                     fwhm: res.starResult.medianFwhm,
+                    qualityMetrics: {
+                      starCount: res.starResult.totalCount,
+                      medianFwhm: res.starResult.medianFwhm,
+                      medianEccentricity: res.starResult.medianEccentricity,
+                      medianAngleDeg: res.starResult.medianAngleDeg,
+                      angleCoherence: res.starResult.angleCoherence,
+                      bgLevel: res.bgLevel,
+                      bgNoise: res.bgNoise,
+                      bgPerChannel: res.bgPerChannel,
+                      matchedStarRatio: null,
+                      alignmentErrorPx: null,
+                      alignmentFailed: false,
+                    },
                     preview: res.preview,
                   }
                 : f
@@ -364,8 +446,12 @@ export function App() {
         etaSeconds: null,
         startedAt: null,
       });
+      // Automatically run session quality & alignment check right after loading frames
+      setTimeout(() => {
+        void analyzeQualityRef.current?.();
+      }, 0);
     },
-    [settings.detectionThresholdSigma, settings.maxStars]
+    [settings.detectionThresholdSigma, settings.maxStars, settings.freezeGround]
   );
 
   const handleCancel = useCallback(async () => {
@@ -498,7 +584,11 @@ export function App() {
 
   const handleToggleInclude = useCallback((id: string) => {
     setFrames((prev) =>
-      prev.map((f) => (f.id === id ? { ...f, included: !f.included } : f))
+      prev.map((f) => {
+        if (f.id !== id) return f;
+        const nextIncluded = !f.included;
+        return { ...f, included: nextIncluded, manualIncluded: nextIncluded };
+      })
     );
   }, []);
 
@@ -508,9 +598,192 @@ export function App() {
         ...f,
         isReference: f.id === id,
         included: f.id === id ? true : f.included,
+        manualIncluded: f.id === id ? true : f.manualIncluded,
       }))
     );
   }, []);
+
+  // Re-evaluate frame quality flags & included set whenever sensitivity/exclude/best% changes
+  const framesRef = useRef<FrameItem[]>(frames);
+  useEffect(() => {
+    framesRef.current = frames;
+  }, [frames]);
+
+  const applyQualitySelection = useCallback(
+    (
+      list: FrameItem[],
+      sensitivity = settings.qualitySensitivity,
+      excludeRed = settings.excludeRedFrames,
+      bestPct = settings.stackBestPercent
+    ): FrameItem[] => {
+      const ready = list.filter((f) => f.status === 'ready' && f.qualityMetrics);
+      if (ready.length === 0) return list;
+
+      const qualityMap = evaluateSessionQuality(
+        ready.map((f, idx) => ({
+          id: f.id,
+          order: idx,
+          isReference: f.isReference,
+          metrics: f.qualityMetrics!,
+        })),
+        sensitivity
+      );
+
+      const withQuality = list.map((f) => {
+        const q = qualityMap.get(f.id);
+        return q ? { ...f, quality: q } : f;
+      });
+
+      const includedIds = resolveIncludedFrameIds(withQuality, excludeRed, bestPct);
+      return withQuality.map((f) => {
+        if (f.status !== 'ready') return f;
+        return { ...f, included: includedIds.has(f.id) };
+      });
+    },
+    [settings.qualitySensitivity, settings.excludeRedFrames, settings.stackBestPercent]
+  );
+
+  const handleAnalyzeQuality = useCallback(async () => {
+    const worker = workerRef.current;
+    if (!worker) return;
+    const currentFrames = framesRef.current;
+    const ready = currentFrames.filter((f) => f.status === 'ready' && f.metadata);
+    if (ready.length === 0) return;
+
+    const refFrame = ready.find((f) => f.isReference) ?? ready[0];
+    const activeSkyMask =
+      settings.freezeGround && skyMaskRef.current && refFrame.metadata ? skyMaskRef.current : null;
+    const filterSkyStars = (stars: DetectedStar[]) => {
+      if (!activeSkyMask || !refFrame.metadata) return stars;
+      const w = refFrame.metadata.width;
+      const h = refFrame.metadata.height;
+      return stars.filter((s) => {
+        const sx = Math.max(0, Math.min(w - 1, Math.round(s.x)));
+        const sy = Math.max(0, Math.min(h - 1, Math.round(s.y)));
+        return activeSkyMask[sy * w + sx] > 127;
+      });
+    };
+
+    const refStars = filterSkyStars(starsMapRef.current.get(refFrame.id) ?? []);
+    const startedAt = performance.now();
+    setProgress({
+      phase: 'analyzing',
+      current: 0,
+      total: ready.length,
+      message: 'Analyzing frame quality & alignment…',
+      etaSeconds: null,
+      startedAt,
+    });
+
+    const alignUpdates = new Map<
+      string,
+      {
+        matchedStarRatio: number;
+        alignmentErrorPx: number | null;
+        alignmentFailed: boolean;
+        inliers: number | null;
+        residualPx: number | null;
+      }
+    >();
+
+    for (let i = 0; i < ready.length; i++) {
+      const f = ready[i];
+      if (f.id === refFrame.id) {
+        alignUpdates.set(f.id, {
+          matchedStarRatio: 1,
+          alignmentErrorPx: 0,
+          alignmentFailed: false,
+          inliers: refStars.length,
+          residualPx: 0,
+        });
+      } else {
+        const srcStars = filterSkyStars(starsMapRef.current.get(f.id) ?? []);
+        const alignRes = await worker.alignFrameStars(
+          refStars,
+          srcStars,
+          settings.ransacTolerancePx,
+          settings.distortionCorrection
+        );
+        const denom = Math.max(1, Math.min(refStars.length, srcStars.length));
+        if (alignRes) {
+          alignUpdates.set(f.id, {
+            matchedStarRatio: Math.min(1, alignRes.inliers / denom),
+            alignmentErrorPx: alignRes.residualPx,
+            alignmentFailed: false,
+            inliers: alignRes.inliers,
+            residualPx: alignRes.residualPx,
+          });
+        } else {
+          alignUpdates.set(f.id, {
+            matchedStarRatio: 0,
+            alignmentErrorPx: null,
+            alignmentFailed: true,
+            inliers: 0,
+            residualPx: null,
+          });
+        }
+      }
+
+      setProgress({
+        phase: 'analyzing',
+        current: i + 1,
+        total: ready.length,
+        message: `Checking quality ${i + 1}/${ready.length}: ${f.name}`,
+        etaSeconds: null,
+        startedAt,
+      });
+    }
+
+    setFrames((prev) => {
+      const updated = prev.map((f) => {
+        const u = alignUpdates.get(f.id);
+        if (!u || !f.qualityMetrics) return f;
+        return {
+          ...f,
+          inliers: u.inliers,
+          residualPx: u.residualPx,
+          qualityMetrics: {
+            ...f.qualityMetrics,
+            matchedStarRatio: u.matchedStarRatio,
+            alignmentErrorPx: u.alignmentErrorPx,
+            alignmentFailed: u.alignmentFailed,
+          },
+        };
+      });
+      return applyQualitySelection(updated);
+    });
+
+    setProgress({
+      phase: 'done',
+      current: ready.length,
+      total: ready.length,
+      message: `Quality check complete (${ready.length} frames)`,
+      etaSeconds: null,
+      startedAt: null,
+    });
+  }, [
+    settings.freezeGround,
+    settings.ransacTolerancePx,
+    settings.distortionCorrection,
+    applyQualitySelection,
+  ]);
+
+  useEffect(() => {
+    analyzeQualityRef.current = handleAnalyzeQuality;
+  }, [handleAnalyzeQuality]);
+
+  useEffect(() => {
+    setFrames((prev) => {
+      const hasReady = prev.some((f) => f.status === 'ready' && f.qualityMetrics);
+      if (!hasReady) return prev;
+      return applyQualitySelection(prev);
+    });
+  }, [
+    settings.qualitySensitivity,
+    settings.excludeRedFrames,
+    settings.stackBestPercent,
+    applyQualitySelection,
+  ]);
 
   const handleRemoveFrame = useCallback((id: string) => {
     starsMapRef.current.delete(id);
@@ -647,6 +920,7 @@ export function App() {
       metadata: NonNullable<FrameItem['metadata']>;
       opfsKey?: string;
       transform: NonNullable<FrameItem['transform']>;
+      bgPerChannel?: number[];
     }> = [];
 
     const failedNames: string[] = [];
@@ -660,6 +934,7 @@ export function App() {
           metadata: f.metadata!,
           opfsKey: f.opfsKey,
           transform: IDENTITY_TRANSFORM,
+          bgPerChannel: f.qualityMetrics?.bgPerChannel,
         });
         continue;
       }
@@ -683,6 +958,7 @@ export function App() {
         metadata: f.metadata!,
         opfsKey: f.opfsKey,
         transform: alignRes.transform,
+        bgPerChannel: f.qualityMetrics?.bgPerChannel,
       });
     }
 
@@ -1782,6 +2058,10 @@ export function App() {
               canStack={canStack}
               isBusy={isBusy}
               hasStackedResult={hasEditableImage}
+              readyFrameCount={frames.filter((f) => f.status === 'ready').length}
+              includedFrameCount={frames.filter((f) => f.status === 'ready' && f.included).length}
+              badFrameCount={frames.filter((f) => f.quality?.flag === 'bad').length}
+              checkFrameCount={frames.filter((f) => f.quality?.flag === 'check').length}
               maskTool={maskTool}
               maskBrushSize={maskBrushSize}
               showMaskOverlay={showMaskOverlay}
@@ -1792,11 +2072,17 @@ export function App() {
               onInvertMask={handleInvertMask}
               onUndoMask={handleUndoMask}
               onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
+              onAnalyzeQuality={handleAnalyzeQuality}
               onOpenBackgroundExtraction={handleOpenBackgroundExtraction}
               onOpenCrop={handleOpenCrop}
               onExport={handleExport}
               onStartStack={handleStartStack}
               onClose={() => setRightOpen(false)}
+              appVersion={appVersion}
+              showUpdateCheck={nativeApp}
+              isCheckingUpdates={isCheckingUpdates}
+              updateCheckMessage={updateCheckMessage}
+              onCheckForUpdates={handleCheckForUpdates}
             />
           )}
             </motion.div>
@@ -1832,6 +2118,10 @@ export function App() {
               canStack={canStack}
               isBusy={isBusy}
               hasStackedResult={hasEditableImage}
+              readyFrameCount={frames.filter((f) => f.status === 'ready').length}
+              includedFrameCount={frames.filter((f) => f.status === 'ready' && f.included).length}
+              badFrameCount={frames.filter((f) => f.quality?.flag === 'bad').length}
+              checkFrameCount={frames.filter((f) => f.quality?.flag === 'check').length}
               maskTool={maskTool}
               maskBrushSize={maskBrushSize}
               showMaskOverlay={showMaskOverlay}
@@ -1842,6 +2132,7 @@ export function App() {
               onInvertMask={handleInvertMask}
               onUndoMask={handleUndoMask}
               onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
+              onAnalyzeQuality={handleAnalyzeQuality}
               onOpenBackgroundExtraction={() => {
                 handleOpenBackgroundExtraction();
                 setMobileTab('bg');
@@ -1852,6 +2143,11 @@ export function App() {
               }}
               onExport={handleExport}
               onStartStack={handleStartStack}
+              appVersion={appVersion}
+              showUpdateCheck={nativeApp}
+              isCheckingUpdates={isCheckingUpdates}
+              updateCheckMessage={updateCheckMessage}
+              onCheckForUpdates={handleCheckForUpdates}
             />
           )}
 
@@ -1995,6 +2291,15 @@ export function App() {
         }}
       />
         </>
+      )}
+
+      {nativeApp && (
+        <UpdateModal
+          release={availableUpdate}
+          currentVersion={appVersion}
+          onUpdate={handleUpdateNow}
+          onLater={handleUpdateLater}
+        />
       )}
     </div>
   );

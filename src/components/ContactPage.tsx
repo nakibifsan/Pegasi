@@ -515,7 +515,16 @@ export const ContactPage: React.FC = () => {
           options={[
             { id: 'contact', label: 'Contact' },
             { id: 'feedback', label: 'Bug / Idea' },
-            { id: 'donate', label: 'Donate' },
+            {
+              id: 'donate',
+              label: (
+                <>
+                  <Coffee size={12} strokeWidth={2.2} />
+                  Donate
+                </>
+              ),
+              className: 'contact-mobile-donate-tab',
+            },
           ]}
         />
       </div>
@@ -624,6 +633,25 @@ export const ContactPage: React.FC = () => {
                   )}
                 </button>
               </div>
+
+              <button
+                type="button"
+                className="contact-mobile-donate-cta"
+                onClick={() => setMobileSection('donate')}
+              >
+                <span className="contact-mobile-donate-cta-left">
+                  <span className="contact-mobile-donate-icon">
+                    <Coffee size={16} strokeWidth={2.2} />
+                  </span>
+                  <span className="contact-item-text">
+                    <span className="contact-mobile-donate-label">Support {APP_NAME}</span>
+                    <span className="contact-mobile-donate-value">Donate</span>
+                  </span>
+                </span>
+                <span className="contact-mobile-donate-arrow" aria-hidden="true">
+                  <ArrowRight size={15} strokeWidth={2.2} />
+                </span>
+              </button>
             </div>
 
             <div className="contact-info-footer">
