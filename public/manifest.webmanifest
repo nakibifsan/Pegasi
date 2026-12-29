@@ -1,7 +1,7 @@
 {
-  "name": "Pegasi",
+  "name": "Pegasi — Free Online Astrophotography Stacker",
   "short_name": "Pegasi",
-  "description": "Client-side astrophotography stacking and image processing",
+  "description": "Free online astro stacking and astrophotography image processing directly in your browser. 100% local and private.",
   "start_url": "/",
   "display": "standalone",
   "orientation": "any",
@@ -9,10 +9,31 @@
   "theme_color": "#0b0c0e",
   "icons": [
     {
+      "src": "/favicon-48x48.png",
+      "sizes": "48x48",
+      "type": "image/png"
+    },
+    {
+      "src": "/favicon-96x96.png",
+      "sizes": "96x96",
+      "type": "image/png"
+    },
+    {
+      "src": "/favicon-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/favicon-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
       "src": "/favicon.svg",
       "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "type": "image/svg+xml"
     }
   ]
 }
