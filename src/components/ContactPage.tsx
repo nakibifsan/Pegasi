@@ -113,22 +113,12 @@ export const ContactPage: React.FC = () => {
 
   // Donation flow state (in-page 2-step checkout)
   const [donationStep, setDonationStep] = useState<DonationStep>('amount');
-  const [mobileDonateView, setMobileDonateView] = useState<'amount' | 'details'>('amount');
-  const [isMobileViewport, setIsMobileViewport] = useState(() =>
-    typeof window !== 'undefined' ? window.matchMedia('(max-width: 767px)').matches : false
-  );
   const [donationFreq, setDonationFreq] = useState<DonationFrequency>('once');
   const [currency, setCurrency] = useState<DonationCurrency>('BDT');
   const [usdToBdtRate, setUsdToBdtRate] = useState<number>(CONTACT_INFO.defaultUsdToBdtRate);
   const [selectedPreset, setSelectedPreset] = useState<number | null>(500);
   const [customAmount, setCustomAmount] = useState('');
   const [donationError, setDonationError] = useState<string | null>(null);
-
-  // Step 2: Optional donor info (skippable)
-  const [donorName, setDonorName] = useState('');
-  const [donorEmail, setDonorEmail] = useState('');
-  const [donorNote, setDonorNote] = useState('');
-  const [donorError, setDonorError] = useState<string | null>(null);
 
   // Step 2: Payment gateway + inline PayPal SDK
   const [gateway, setGateway] = useState<PaymentGateway>('supportkori');
@@ -176,13 +166,6 @@ export const ContactPage: React.FC = () => {
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
       }
     };
-  }, []);
-
-  useEffect(() => {
-    const mq = window.matchMedia('(max-width: 767px)');
-    const onChange = (e: MediaQueryListEvent) => setIsMobileViewport(e.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
   }, []);
 
   // Softly refresh live USD -> BDT rate (falls back silently to defaultUsdToBdtRate if offline)
@@ -233,7 +216,7 @@ export const ContactPage: React.FC = () => {
                 actions.order.create({
                   purchase_units: [
                     {
-                      description: `Support ${APP_NAME}${donorNote.trim() ? `: ${donorNote.trim().slice(0, 80)}` : ''}`,
+                      description: `Support ${APP_NAME}`,
                       amount: { currency_code: 'USD', value: usdStr },
                     },
                   ],
@@ -322,7 +305,7 @@ export const ContactPage: React.FC = () => {
       script?.removeEventListener('load', onLoad);
       script?.removeEventListener('error', onError);
     };
-  }, [donationStep, gateway, activePaypalButtonId, paypalMountId, amountInUsd, donorNote]);
+  }, [donationStep, gateway, activePaypalButtonId, paypalMountId, amountInUsd]);
 
   const handleCopy = async (key: string, value: string) => {
     try {
@@ -520,17 +503,8 @@ export const ContactPage: React.FC = () => {
 
   const handleProceedToPay = () => {
     setDonationError(null);
-    setDonorError(null);
     if (!activeDonationAmount || activeDonationAmount <= 0) {
       setDonationError('Please select or enter a donation amount.');
-      return;
-    }
-    if (isMobileViewport && mobileDonateView === 'amount') {
-      setMobileDonateView('details');
-      return;
-    }
-    if (donorEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(donorEmail.trim())) {
-      setDonorError('Please enter a valid email address or leave it blank.');
       return;
     }
     setGateway('supportkori');
@@ -961,7 +935,7 @@ export const ContactPage: React.FC = () => {
             <span className="panel-title">Donate</span>
             <div className="donate-stepper-pills" aria-label={`Step ${stepIndex} of 2`}>
               {[
-                { idx: 1, key: 'amount' as const, label: 'Amount & Details' },
+                { idx: 1, key: 'amount' as const, label: 'Amount' },
                 { idx: 2, key: 'pay' as const, label: 'Pay' },
               ].map((s) => (
                 <button
@@ -993,211 +967,135 @@ export const ContactPage: React.FC = () => {
                 transition={SPRING_SNAPPY}
               >
                 <div className="donate-stage-content">
-                  {(!isMobileViewport || mobileDonateView === 'amount') && (
-                    <motion.div
-                      key="donate-amount-block"
-                      className="donate-amount-block"
-                      initial={isMobileViewport ? { opacity: 0, y: -8 } : false}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={SPRING_SNAPPY}
-                    >
-                      <div className="donate-hero-block">
-                        <h2 className="donate-title">Support {APP_NAME}. Watch it grow.</h2>
-                        <p className="donate-subtitle">
-                          {APP_NAME} is free, private, and runs 100% on your device. Every
-                          contribution funds faster stacking, RAW support, and open astrophotography
-                          tools.
-                        </p>
-                      </div>
+                  <div className="donate-amount-block">
+                    <div className="donate-hero-block">
+                      <h2 className="donate-title">Support {APP_NAME}. Watch it grow.</h2>
+                      <p className="donate-subtitle">
+                        {APP_NAME} is free, private, and runs 100% on your device. Every
+                        contribution funds faster stacking, RAW support, and open astrophotography
+                        tools.
+                      </p>
+                    </div>
 
-                      {/* Frequency + USD/BDT Converter row */}
-                      <div className="donate-controls-row">
-                        <div
-                          className="donate-freq-pill"
-                          role="tablist"
-                          aria-label="Donation frequency"
-                        >
-                          {(['once', 'monthly'] as const).map((freq) => {
-                            const active = donationFreq === freq;
-                            return (
-                              <button
-                                key={freq}
-                                type="button"
-                                role="tab"
-                                aria-selected={active}
-                                className={`donate-freq-btn ${active ? 'active' : ''}`}
-                                onClick={() => setDonationFreq(freq)}
-                              >
-                                {active && (
-                                  <motion.span
-                                    layoutId="donate-freq-indicator"
-                                    className="donate-freq-indicator"
-                                    transition={SPRING_SNAPPY}
-                                  />
-                                )}
-                                <span className="donate-freq-label">
-                                  {freq === 'once' ? 'Give once' : 'Give monthly'}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-
-                        <button
-                          type="button"
-                          className="donate-currency-toggle"
-                          title={`Switch between BDT (৳) and USD ($) · 1 USD ≈ ৳${usdToBdtRate}`}
-                          onClick={handleToggleCurrency}
-                        >
-                          <ArrowLeftRight size={13} strokeWidth={2} />
-                          <span>{currency === 'BDT' ? '৳ BDT' : '$ USD'}</span>
-                        </button>
-                      </div>
-
-                      {/* Live Total Display Banner */}
-                      <div className="donate-live-banner">
-                        <div className="donate-live-left">
-                          <span className="donate-live-label">Your generous support</span>
-                          <span className="donate-live-value">
-                            {activeDonationAmount > 0
-                              ? formatMoney(activeDonationAmount, currency)
-                              : currency === 'BDT'
-                                ? '৳0'
-                                : '$0'}
-                          </span>
-                        </div>
-                        {activeDonationAmount > 0 && (
-                          <div className="donate-live-right">
-                            <span className="donate-converted-pill">
-                              ≈{' '}
-                              {currency === 'BDT'
-                                ? formatMoney(amountInUsd, 'USD')
-                                : formatMoney(amountInBdt, 'BDT')}
-                            </span>
-                            <span className="donate-coffee-hint">
-                              {supportKoriCoffees}× ৳100 on SupportKori
-                            </span>
-                          </div>
-                        )}
-                      </div>
-
-                      {/* 3x2 preset amount grid */}
-                      <div className="donate-amounts-grid">
-                        {activePresets.map((amount) => {
-                          const isSelected = selectedPreset === amount && customAmount.trim() === '';
+                    {/* Frequency + USD/BDT Converter row */}
+                    <div className="donate-controls-row">
+                      <div
+                        className="donate-freq-pill"
+                        role="tablist"
+                        aria-label="Donation frequency"
+                      >
+                        {(['once', 'monthly'] as const).map((freq) => {
+                          const active = donationFreq === freq;
                           return (
                             <button
-                              key={amount}
+                              key={freq}
                               type="button"
-                              className={`donate-amount-tile ${isSelected ? 'selected' : ''}`}
-                              onClick={() => {
-                                setSelectedPreset(amount);
-                                setCustomAmount('');
-                                setDonationError(null);
-                                if (isMobileViewport) {
-                                  setMobileDonateView('details');
-                                }
-                              }}
+                              role="tab"
+                              aria-selected={active}
+                              className={`donate-freq-btn ${active ? 'active' : ''}`}
+                              onClick={() => setDonationFreq(freq)}
                             >
-                              {formatMoney(amount, currency)}
+                              {active && (
+                                <motion.span
+                                  layoutId="donate-freq-indicator"
+                                  className="donate-freq-indicator"
+                                  transition={SPRING_SNAPPY}
+                                />
+                              )}
+                              <span className="donate-freq-label">
+                                {freq === 'once' ? 'Give once' : 'Give monthly'}
+                              </span>
                             </button>
                           );
                         })}
                       </div>
 
-                      {/* Custom amount input */}
-                      <label className="donate-custom-wrap">
-                        <span className="donate-currency">{currency === 'BDT' ? '৳' : '$'}</span>
-                        <input
-                          type="number"
-                          min="1"
-                          step="any"
-                          inputMode="decimal"
-                          className="donate-custom-input"
-                          placeholder={`Enter custom amount in ${currency}`}
-                          aria-label={`Other donation amount in ${currency}`}
-                          value={customAmount}
-                          onChange={(e) => {
-                            setCustomAmount(e.target.value);
-                            if (e.target.value.trim() !== '') {
-                              setSelectedPreset(null);
-                            }
-                            if (donationError) setDonationError(null);
-                          }}
-                        />
-                        <span className="donate-custom-code">{currency}</span>
-                      </label>
-                    </motion.div>
-                  )}
+                      <button
+                        type="button"
+                        className="donate-currency-toggle"
+                        title={`Switch between BDT (৳) and USD ($) · 1 USD ≈ ৳${usdToBdtRate}`}
+                        onClick={handleToggleCurrency}
+                      >
+                        <ArrowLeftRight size={13} strokeWidth={2} />
+                        <span>{currency === 'BDT' ? '৳ BDT' : '$ USD'}</span>
+                      </button>
+                    </div>
 
-                  {/* Optional Supporter Details: always visible on desktop, revealed smoothly on mobile */}
-                  {(!isMobileViewport || mobileDonateView === 'details') && (
-                    <motion.div
-                      key="donate-details-block"
-                      className="donate-inline-details"
-                      initial={isMobileViewport ? { opacity: 0, y: 10 } : false}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={SPRING_SNAPPY}
-                    >
-                      {isMobileViewport && (
-                        <div className="donate-step-top" style={{ marginBottom: 4 }}>
-                          <button
-                            type="button"
-                            className="donate-back-btn"
-                            onClick={() => setMobileDonateView('amount')}
-                          >
-                            <ArrowLeft size={13} strokeWidth={2} />
-                            <span>Change amount</span>
-                          </button>
+                    {/* Live Total Display Banner */}
+                    <div className="donate-live-banner">
+                      <div className="donate-live-left">
+                        <span className="donate-live-label">Your generous support</span>
+                        <span className="donate-live-value">
+                          {activeDonationAmount > 0
+                            ? formatMoney(activeDonationAmount, currency)
+                            : currency === 'BDT'
+                              ? '৳0'
+                              : '$0'}
+                        </span>
+                      </div>
+                      {activeDonationAmount > 0 && (
+                        <div className="donate-live-right">
                           <span className="donate-converted-pill">
-                            {formatMoney(activeDonationAmount, currency)} ·{' '}
-                            {donationFreq === 'monthly' ? 'Monthly' : 'One-time'}
+                            ≈{' '}
+                            {currency === 'BDT'
+                              ? formatMoney(amountInUsd, 'USD')
+                              : formatMoney(amountInBdt, 'BDT')}
+                          </span>
+                          <span className="donate-coffee-hint">
+                            {supportKoriCoffees}× ৳100 on SupportKori
                           </span>
                         </div>
                       )}
+                    </div>
 
-                      <div className="donate-inline-details-head">
-                        <span className="contact-field-label">
-                          Your details <span className="contact-field-hint">(optional)</span>
-                        </span>
-                        <span className="donate-rate-chip">1 USD ≈ ৳{usdToBdtRate}</span>
-                      </div>
+                    {/* 3x2 preset amount grid */}
+                    <div className="donate-amounts-grid">
+                      {activePresets.map((amount) => {
+                        const isSelected = selectedPreset === amount && customAmount.trim() === '';
+                        return (
+                          <button
+                            key={amount}
+                            type="button"
+                            className={`donate-amount-tile ${isSelected ? 'selected' : ''}`}
+                            onClick={() => {
+                              setSelectedPreset(amount);
+                              setCustomAmount('');
+                              setDonationError(null);
+                            }}
+                          >
+                            {formatMoney(amount, currency)}
+                          </button>
+                        );
+                      })}
+                    </div>
 
-                      <div className="contact-form-row">
-                        <input
-                          type="text"
-                          className="contact-input donate-compact-input"
-                          placeholder="Name or @handle"
-                          aria-label="Donor name or handle (optional)"
-                          value={donorName}
-                          onChange={(e) => setDonorName(e.target.value)}
-                        />
-                        <input
-                          type="email"
-                          className="contact-input donate-compact-input"
-                          placeholder="Email (optional)"
-                          aria-label="Donor email (optional)"
-                          value={donorEmail}
-                          onChange={(e) => {
-                            setDonorEmail(e.target.value);
-                            if (donorError) setDonorError(null);
-                          }}
-                        />
-                      </div>
-
-                      <textarea
-                        className="contact-textarea donate-inline-textarea"
-                        placeholder="Short message — Say something nice about Pegasi (optional)"
-                        aria-label="Short message (optional)"
-                        value={donorNote}
-                        onChange={(e) => setDonorNote(e.target.value)}
+                    {/* Custom amount input */}
+                    <label className="donate-custom-wrap">
+                      <span className="donate-currency">{currency === 'BDT' ? '৳' : '$'}</span>
+                      <input
+                        type="number"
+                        min="1"
+                        step="any"
+                        inputMode="decimal"
+                        className="donate-custom-input"
+                        placeholder={`Enter custom amount in ${currency}`}
+                        aria-label={`Other donation amount in ${currency}`}
+                        value={customAmount}
+                        onChange={(e) => {
+                          setCustomAmount(e.target.value);
+                          if (e.target.value.trim() !== '') {
+                            setSelectedPreset(null);
+                          }
+                          if (donationError) setDonationError(null);
+                        }}
                       />
-                    </motion.div>
-                  )}
+                      <span className="donate-custom-code">{currency}</span>
+                    </label>
+                  </div>
 
-                  {(donationError || donorError) && (
+                  {donationError && (
                     <div className="contact-inline-error" role="alert">
-                      {donationError || donorError}
+                      {donationError}
                     </div>
                   )}
                 </div>
@@ -1209,17 +1107,11 @@ export const ContactPage: React.FC = () => {
                     onClick={handleProceedToPay}
                   >
                     <span>
-                      {isMobileViewport && mobileDonateView === 'amount'
-                        ? `Continue with ${
-                            activeDonationAmount > 0
-                              ? formatMoney(activeDonationAmount, currency)
-                              : 'amount'
-                          }`
-                        : `Donate ${
-                            activeDonationAmount > 0
-                              ? formatMoney(activeDonationAmount, currency)
-                              : 'now'
-                          }`}
+                      {`Donate ${
+                        activeDonationAmount > 0
+                          ? formatMoney(activeDonationAmount, currency)
+                          : 'now'
+                      }`}
                     </span>
                     <span className="donate-cta-arrow" aria-hidden="true">
                       <ArrowRight size={15} strokeWidth={2.2} />
@@ -1266,7 +1158,7 @@ export const ContactPage: React.FC = () => {
                       onClick={() => setDonationStep('amount')}
                     >
                       <ArrowLeft size={13} strokeWidth={2} />
-                      <span>Amount &amp; Details</span>
+                      <span>Amount</span>
                     </button>
                     <button
                       type="button"
@@ -1334,18 +1226,6 @@ export const ContactPage: React.FC = () => {
 
                       <div className="donate-method-summary">
                         <div className="donate-method-row">
-                          <span className="donate-method-key">Supporter</span>
-                          <span className="donate-method-val">
-                            {donorName.trim() || 'Anonymous'}
-                          </span>
-                        </div>
-                        {donorEmail.trim() && (
-                          <div className="donate-method-row">
-                            <span className="donate-method-key">Email</span>
-                            <span className="donate-method-val">{donorEmail.trim()}</span>
-                          </div>
-                        )}
-                        <div className="donate-method-row">
                           <span className="donate-method-key">Methods</span>
                           <span className="donate-method-val">bKash · Nagad · Cards (SSLCommerz)</span>
                         </div>
@@ -1371,41 +1251,6 @@ export const ContactPage: React.FC = () => {
                             bKash, Nagad, or Card.
                           </li>
                         </ol>
-                        {(donorName.trim() || donorEmail.trim() || donorNote.trim()) && (
-                          <div className="donate-quick-copy-row">
-                            <span className="sk-helper-label">Copy:</span>
-                            {donorName.trim() && (
-                              <button
-                                type="button"
-                                className="sk-helper-chip"
-                                onClick={() => handleCopy('sk-name', donorName.trim())}
-                              >
-                                {copiedKey === 'sk-name' ? <Check size={11} /> : <Copy size={11} />}
-                                <span>{donorName.trim()}</span>
-                              </button>
-                            )}
-                            {donorEmail.trim() && (
-                              <button
-                                type="button"
-                                className="sk-helper-chip"
-                                onClick={() => handleCopy('sk-email', donorEmail.trim())}
-                              >
-                                {copiedKey === 'sk-email' ? <Check size={11} /> : <Copy size={11} />}
-                                <span>{donorEmail.trim()}</span>
-                              </button>
-                            )}
-                            {donorNote.trim() && (
-                              <button
-                                type="button"
-                                className="sk-helper-chip"
-                                onClick={() => handleCopy('sk-note', donorNote.trim())}
-                              >
-                                {copiedKey === 'sk-note' ? <Check size={11} /> : <Copy size={11} />}
-                                <span>Note</span>
-                              </button>
-                            )}
-                          </div>
-                        )}
                       </div>
                     </div>
                   ) : (
