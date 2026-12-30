@@ -56,7 +56,3 @@ Build for production with `npm run build`.
 ## Contributing
 
 Bug reports and pull requests are welcome. When reporting a problem, include your browser, device, image size and number of frames.
-
-## License
-
-Add your chosen license here.
