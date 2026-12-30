@@ -64,7 +64,6 @@ import {
   getInstalledVersion,
   isNativeApp,
   openExternalReleaseUrl,
-  snoozeUpdateVersion,
   type ReleaseInfo,
 } from './core/updateChecker';
 import type {
@@ -225,11 +224,11 @@ export function App() {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
-  // Silent automatic update check on native app start (at most once every 6 hours, respects 3-day snooze)
+  // Check for updates every time the native app opens until the user updates
   useEffect(() => {
     if (!nativeApp) return;
     let active = true;
-    void checkForAppUpdate({ currentVersion: appVersion }).then((result) => {
+    void checkForAppUpdate({ currentVersion: appVersion, force: true }).then((result) => {
       if (!active) return;
       if (result.status === 'update-available') {
         setAvailableUpdate(result.release);
@@ -261,10 +260,8 @@ export function App() {
   }, [availableUpdate]);
 
   const handleUpdateLater = useCallback(() => {
-    if (!availableUpdate) return;
-    snoozeUpdateVersion(availableUpdate.tagName);
     setAvailableUpdate(null);
-  }, [availableUpdate]);
+  }, []);
 
   useEffect(() => {
     const syncRoute = () => {
