@@ -137,3 +137,52 @@ export function paintSkyMaskBrush(
     }
   }
 }
+
+/**
+ * Crops (and optionally rotates) a binary sky mask using the exact same
+ * backward-mapping transform as `cropTiffFullRes`.
+ */
+export function cropSkyMask(
+  mask: Uint8Array,
+  srcW: number,
+  srcH: number,
+  cropRect: { x: number; y: number; width: number; height: number },
+  rotationDeg = 0
+): { mask: Uint8Array; width: number; height: number } {
+  const cropX = Math.max(0, Math.min(srcW - 1, Math.round(cropRect.x)));
+  const cropY = Math.max(0, Math.min(srcH - 1, Math.round(cropRect.y)));
+  const cropW = Math.max(1, Math.min(srcW - cropX, Math.round(cropRect.width)));
+  const cropH = Math.max(1, Math.min(srcH - cropY, Math.round(cropRect.height)));
+  const out = new Uint8Array(cropW * cropH);
+
+  if (Math.abs(rotationDeg) <= 1e-4) {
+    for (let y = 0; y < cropH; y++) {
+      const srcOff = (cropY + y) * srcW + cropX;
+      out.set(mask.subarray(srcOff, srcOff + cropW), y * cropW);
+    }
+    return { mask: out, width: cropW, height: cropH };
+  }
+
+  const rad = (-rotationDeg * Math.PI) / 180;
+  const cosA = Math.cos(rad);
+  const sinA = Math.sin(rad);
+  const srcCx = srcW * 0.5;
+  const srcCy = srcH * 0.5;
+  const tx = srcCx - cosA * (srcCx - cropX) + sinA * (srcCy - cropY);
+  const ty = srcCy - sinA * (srcCx - cropX) - cosA * (srcCy - cropY);
+
+  for (let y = 0; y < cropH; y++) {
+    const baseSx = -sinA * y + tx;
+    const baseSy = cosA * y + ty;
+    const dstRow = y * cropW;
+    for (let x = 0; x < cropW; x++) {
+      const sx = Math.round(cosA * x + baseSx);
+      const sy = Math.round(sinA * x + baseSy);
+      if (sx >= 0 && sx < srcW && sy >= 0 && sy < srcH) {
+        out[dstRow + x] = mask[sy * srcW + sx];
+      }
+    }
+  }
+
+  return { mask: out, width: cropW, height: cropH };
+}

@@ -119,7 +119,10 @@ export const DraggableBottomSheet: React.FC<DraggableBottomSheetProps> = ({
           <motion.div
             key="sheet-panel"
             className="bottom-sheet mobile-only"
-            style={{ height: expanded ? '84dvh' : '58dvh' }}
+            style={{
+              height: expanded ? '84dvh' : '58dvh',
+              maxHeight: 'calc(100dvh - 16px - env(safe-area-inset-top, 0px))',
+            }}
             initial={{ y: '100%' }}
             animate={{ y: 0 }}
             exit={{ y: '100%' }}
@@ -134,7 +137,7 @@ export const DraggableBottomSheet: React.FC<DraggableBottomSheetProps> = ({
             <div className="sheet-handle-area">
               <div className="sheet-handle-pill" />
             </div>
-            {children}
+            <div className="bottom-sheet-scroll">{children}</div>
           </motion.div>
         </>
       )}

@@ -1,5 +1,6 @@
 :root,
 [data-theme='dark'] {
+  color-scheme: dark;
   --font-sans: -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
@@ -42,6 +43,7 @@
 }
 
 [data-theme='light'] {
+  color-scheme: light;
   --bg-canvas: #eef0f5;
   --bg-surface: rgba(255, 255, 255, 0.72);
   --bg-surface-solid: #ffffff;
@@ -950,74 +952,155 @@ input:focus-visible {
   }
 
   .toolbar-wrap {
-    padding: 8px 10px 0;
+    padding: 8px calc(8px + env(safe-area-inset-right, 0px)) 0 calc(8px + env(safe-area-inset-left, 0px));
   }
 
   .toolbar {
-    min-height: 46px;
-    padding: 4px 10px;
+    min-height: 44px;
+    padding: 4px 8px;
+    gap: 6px;
+    overflow: hidden;
+  }
+
+  .toolbar-left {
+    gap: 6px;
+    padding-left: 2px;
+    min-width: 0;
+    flex-shrink: 1;
+  }
+
+  .toolbar-brand-btn {
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .app-title {
+    font-size: clamp(13px, 3.8vw, 15px);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .toolbar-actions {
+    gap: 4px;
+    min-width: 0;
+    flex-shrink: 0;
+  }
+
+  .toolbar-actions .btn {
+    height: 36px;
+    min-height: 36px;
+    padding: 0 8px;
+    font-size: 12px;
+  }
+
+  .toolbar-actions .btn-icon {
+    width: 34px;
+    min-width: 34px;
+    height: 36px;
+    min-height: 36px;
+    padding: 0;
   }
 
   .workspace {
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 8px 8px 0;
+    padding: 8px calc(8px + env(safe-area-inset-right, 0px)) 0 calc(8px + env(safe-area-inset-left, 0px));
     flex: 1;
     min-height: 0;
+    min-width: 0;
+    overflow-x: hidden;
   }
 
   .preview-stage {
     flex: none;
     width: 100%;
     aspect-ratio: 4 / 3;
-    max-height: 46dvh;
-    min-height: 200px;
+    max-height: 44dvh;
+    min-height: 160px;
+    min-width: 0;
     border-radius: var(--radius-md);
   }
 
   .mobile-docked-panel {
     flex: 1;
     min-height: 0;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     width: 100%;
+    overflow: hidden;
   }
 
   .mobile-docked-panel > .panel {
     flex: 1;
     min-height: 0;
+    min-width: 0;
     border-radius: var(--radius-md);
+  }
+
+  .mobile-docked-panel .panel-header {
+    padding: 10px 12px 8px;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .mobile-docked-panel .panel-body {
+    padding: 10px 12px;
+    min-width: 0;
+  }
+
+  .mobile-docked-panel .panel-footer {
+    padding: 8px 12px;
+    flex-shrink: 0;
   }
 
   .preview-header {
     flex-wrap: nowrap;
-    gap: 6px;
-    padding: 6px 8px;
+    gap: 4px;
+    padding: 6px;
+    min-width: 0;
+  }
+
+  .preview-header-left {
+    gap: 4px;
+    min-width: 0;
+    flex-shrink: 1;
   }
 
   .preview-header-left .segmented {
-    width: 126px;
+    width: auto;
+    min-width: 0;
+    max-width: 132px;
   }
 
   .preview-header-left .segmented-item {
-    min-height: 32px;
-    height: 32px;
-    font-size: 11.5px;
+    min-height: 30px;
+    height: 30px;
+    padding: 0 8px;
+    font-size: clamp(10.5px, 3vw, 11.5px);
+    white-space: nowrap;
+  }
+
+  .zoom-pill {
+    gap: 0;
+    padding: 1px;
+    flex-shrink: 0;
   }
 
   .zoom-pill-btn {
-    width: 30px;
-    height: 30px;
+    width: 26px;
+    height: 26px;
   }
 
   .zoom-pill-value {
-    min-width: 32px;
-    font-size: 10.5px;
+    min-width: 28px;
+    font-size: 10px;
   }
 
   .histogram-card {
-    width: 168px;
+    width: min(168px, calc(100vw - 32px));
     padding: 6px 6px 5px;
   }
 
@@ -1027,23 +1110,43 @@ input:focus-visible {
 
   .btn,
   .toggle-row {
-    min-height: 44px;
+    min-height: 40px;
   }
 
   .btn-icon {
-    min-width: 44px;
-    min-height: 44px;
+    min-width: 38px;
+    min-height: 38px;
   }
 
   .frame-row {
-    min-height: 48px;
-    padding: 8px 10px;
+    min-height: 44px;
+    padding: 8px 8px;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .segmented,
+  .segmented-item,
+  .setting-group {
+    min-width: 0;
+  }
+
+  .segmented-item {
+    font-size: clamp(10.5px, 3vw, 12px);
+    padding: 0 4px;
+  }
+
+  .segmented-label {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   /* Floating Pill Bottom Bar */
   .mobile-bottom-wrap {
     flex-shrink: 0;
-    padding: 8px calc(10px + env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px)) calc(10px + env(safe-area-inset-left, 0px));
+    padding: 6px calc(8px + env(safe-area-inset-right, 0px)) calc(8px + env(safe-area-inset-bottom, 0px)) calc(8px + env(safe-area-inset-left, 0px));
     z-index: 30;
   }
 
@@ -1051,21 +1154,22 @@ input:focus-visible {
     width: 100%;
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 5px 6px;
+    gap: 6px;
+    padding: 4px 5px;
     border-radius: var(--radius-pill);
     background: var(--bg-surface);
     backdrop-filter: blur(28px) saturate(190%);
     -webkit-backdrop-filter: blur(28px) saturate(190%);
     border: 1px solid var(--border-subtle);
     box-shadow: var(--shadow-md);
+    min-width: 0;
   }
 
   .mobile-tabs {
     flex: 1;
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
-    gap: 1px;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 2px;
     min-width: 0;
   }
 
@@ -1075,16 +1179,25 @@ input:focus-visible {
     align-items: center;
     justify-content: center;
     gap: 2px;
+    min-width: 0;
     min-height: 44px;
     padding: 4px 2px;
     border: none;
     border-radius: var(--radius-pill);
     background: transparent;
     color: var(--text-secondary);
-    font-size: 10px;
+    font-size: clamp(9px, 2.7vw, 10.5px);
     font-weight: 500;
     cursor: pointer;
+    overflow: hidden;
     transition: background-color 0.15s ease, color 0.15s ease;
+  }
+
+  .mobile-tab-btn span {
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .mobile-tab-btn.active {
@@ -1095,19 +1208,19 @@ input:focus-visible {
 
   .mobile-stack-btn {
     flex-shrink: 0;
-    min-width: 80px;
-    height: 44px;
-    padding: 0 14px;
+    min-width: 72px;
+    height: 42px;
+    padding: 0 12px;
     border: none;
     border-radius: var(--radius-pill);
     background: linear-gradient(180deg, var(--accent-hover) 0%, var(--accent) 100%);
     color: var(--accent-text);
-    font-size: 13.5px;
+    font-size: clamp(12px, 3.5vw, 13.5px);
     font-weight: 600;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 6px;
+    gap: 5px;
     box-shadow: 0 4px 12px rgba(10, 132, 255, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.25);
     cursor: pointer;
   }
@@ -1138,11 +1251,21 @@ input:focus-visible {
     border-top-left-radius: 22px;
     border-top-right-radius: 22px;
     box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.5);
-    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
     overflow: hidden;
   }
 
+  .bottom-sheet-scroll {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
   .sheet-handle-area {
+    flex-shrink: 0;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -2747,7 +2870,14 @@ input:focus-visible {
 
 @media (max-width: 767px) {
   .contact-page {
-    padding: 8px 10px 10px;
+    padding: 8px calc(10px + env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px)) calc(10px + env(safe-area-inset-left, 0px));
+  }
+
+  .contact-card-body,
+  .contact-form,
+  .donate-stage {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
   }
 
   .contact-form-row {
@@ -2757,5 +2887,139 @@ input:focus-visible {
 
   .donate-stage {
     padding: 14px 14px 12px;
+  }
+}
+
+/* Very narrow phones (320px - 430px, incl. Samsung One UI): prevent toolbar & header clipping */
+@media (max-width: 430px) {
+  .toolbar-actions .btn-contact-nav span {
+    display: none;
+  }
+
+  .toolbar-actions .btn-contact-nav {
+    width: 34px;
+    min-width: 34px;
+    padding: 0;
+  }
+
+  .toolbar-actions .btn-icon {
+    width: 32px;
+    min-width: 32px;
+  }
+
+  .app-title {
+    font-size: 13.5px;
+  }
+
+  .preview-header-left .segmented-item {
+    padding: 0 7px;
+    font-size: 10.5px;
+  }
+
+  .zoom-pill-btn {
+    width: 24px;
+    height: 24px;
+  }
+
+  .zoom-pill-value {
+    min-width: 26px;
+    font-size: 9.5px;
+  }
+}
+
+/* Phone Landscape (e.g. 568x320, 640x360, 667x375, 844x390) - desktop unaffected */
+@media (max-height: 500px) and (max-width: 950px) {
+  .desktop-only {
+    display: none !important;
+  }
+
+  .mobile-only {
+    display: flex;
+  }
+
+  .toolbar-wrap {
+    padding: 4px calc(8px + env(safe-area-inset-right, 0px)) 0 calc(8px + env(safe-area-inset-left, 0px));
+  }
+
+  .toolbar {
+    min-height: 38px;
+    padding: 2px 8px;
+    gap: 6px;
+  }
+
+  .toolbar-actions .btn,
+  .toolbar-actions .btn-icon {
+    height: 30px;
+    min-height: 30px;
+  }
+
+  .workspace {
+    display: flex;
+    flex-direction: row;
+    gap: 8px;
+    padding: 6px calc(8px + env(safe-area-inset-right, 0px)) 0 calc(8px + env(safe-area-inset-left, 0px));
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .preview-stage {
+    flex: 1 1 55%;
+    aspect-ratio: auto;
+    max-height: none;
+    min-height: 0;
+    min-width: 0;
+    height: 100%;
+    border-radius: var(--radius-md);
+  }
+
+  .mobile-docked-panel {
+    flex: 0 0 clamp(240px, 42vw, 340px);
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .mobile-docked-panel > .panel {
+    flex: 1;
+    min-height: 0;
+    border-radius: var(--radius-md);
+  }
+
+  .mobile-docked-panel .panel-header {
+    padding: 6px 10px;
+  }
+
+  .mobile-docked-panel .panel-body {
+    padding: 8px 10px;
+    overflow-y: auto;
+  }
+
+  .mobile-docked-panel .panel-footer {
+    padding: 6px 10px;
+    flex-shrink: 0;
+  }
+
+  .mobile-bottom-wrap {
+    padding: 4px calc(8px + env(safe-area-inset-right, 0px)) calc(4px + env(safe-area-inset-bottom, 0px)) calc(8px + env(safe-area-inset-left, 0px));
+  }
+
+  .mobile-tab-btn {
+    min-height: 34px;
+    padding: 2px;
+    flex-direction: row;
+    gap: 4px;
+  }
+
+  .contact-page {
+    padding: 6px calc(8px + env(safe-area-inset-right, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)) calc(8px + env(safe-area-inset-left, 0px));
+  }
+
+  .contact-card-body,
+  .contact-form,
+  .donate-stage {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
   }
 }

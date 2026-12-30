@@ -766,16 +766,19 @@ const workerApi = {
   },
 
   async applyBackgroundExtractionFullRes(
-    originalOpfsKey: string,
+    sourceOpfsKey: string,
     outOpfsKey: string,
     boxes: SampleBox[],
     config: Pick<BackgroundExtractionConfig, 'modelType' | 'polyDegree' | 'rbfSmoothing' | 'correctionMode'>,
     onProgress: (completedRows: number, totalRows: number, message: string) => void,
     skyMaskData?: { skyMask: Uint8Array; featherPx: number }
   ): Promise<StackResultPayload> {
+    if (sourceOpfsKey === outOpfsKey) {
+      throw new Error('Output OPFS key must differ from input OPFS key');
+    }
     cancelRequested = false;
 
-    const origFile = await getOpfsFile(originalOpfsKey);
+    const origFile = await getOpfsFile(sourceOpfsKey);
     const tiffInfo = await parseTiffHeader(origFile);
     const width = tiffInfo.width;
     const height = tiffInfo.height;
@@ -903,6 +906,9 @@ const workerApi = {
     onProgress: (completedRows: number, totalRows: number, message: string) => void,
     rotationDeg = 0
   ): Promise<StackResultPayload> {
+    if (sourceOpfsKey === outOpfsKey) {
+      throw new Error('Output OPFS key must differ from input OPFS key');
+    }
     cancelRequested = false;
 
     const srcFile = await getOpfsFile(sourceOpfsKey);

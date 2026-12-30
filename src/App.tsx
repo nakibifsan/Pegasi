@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type PointerEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type PointerEvent } from 'react';
 import * as Comlink from 'comlink';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -8,6 +8,8 @@ import {
   Moon,
   PanelLeftOpen,
   PanelRightOpen,
+  Redo2,
+  RotateCcw,
   Sun,
   Undo2,
 } from 'lucide-react';
@@ -25,6 +27,7 @@ import {
 } from './core/astro/background';
 import {
   applyHorizonLineToMask,
+  cropSkyMask,
   paintSkyMaskBrush,
 } from './core/astro/freezeGround';
 import { buildRawMasterFrame, buildRgbMasterToOpfs } from './core/astro/calibration';
@@ -48,7 +51,7 @@ import {
 import { MobileBottomNav, type MobileTab } from './components/MobileBottomSheet';
 import { ContactPage } from './components/ContactPage';
 import { FrameSidebar } from './components/FrameSidebar';
-import { SPRING_GENTLE } from './components/LiquidUI';
+import { LiquidToggle, SPRING_GENTLE } from './components/LiquidUI';
 import {
   PreviewCanvas,
   type PreviewBuffer,
@@ -124,6 +127,7 @@ export function App() {
   const [bgMask, setBgMask] = useState<Uint8Array | null>(null);
   const [bgCorrectedPreview, setBgCorrectedPreview] = useState<Float32Array | null>(null);
   const [bgModelPreview, setBgModelPreview] = useState<Float32Array | null>(null);
+  const [bgSourcePreview, setBgSourcePreview] = useState<PreviewBuffer | null>(null);
 
   // Crop tool state
   const [cropOpen, setCropOpen] = useState(false);
@@ -136,13 +140,28 @@ export function App() {
   const [cropAspect, setCropAspect] = useState<CropAspectPreset>('free');
   const [cropRotationDeg, setCropRotationDeg] = useState(0);
   const [stackedFullDims, setStackedFullDims] = useState<{ width: number; height: number } | null>(null);
+  const [originalFullDims, setOriginalFullDims] = useState<{ width: number; height: number } | null>(null);
   const [editHistory, setEditHistory] = useState<
     Array<{
       opfsKey: string;
       preview: PreviewBuffer;
       dims: { width: number; height: number };
+      skyMask: Uint8Array | null;
+      skyMaskDims: { width: number; height: number } | null;
     }>
   >([]);
+  const [redoHistory, setRedoHistory] = useState<
+    Array<{
+      opfsKey: string;
+      preview: PreviewBuffer;
+      dims: { width: number; height: number };
+      skyMask: Uint8Array | null;
+      skyMaskDims: { width: number; height: number } | null;
+    }>
+  >([]);
+  const originalSkyMaskRef = useRef<Uint8Array | null>(null);
+  const originalSkyMaskDimsRef = useRef<{ width: number; height: number } | null>(null);
+  const editSeqRef = useRef(0);
   const [mobileTab, setMobileTab] = useState<MobileTab>('settings');
 
   // Desktop collapsible & resizable side panels
@@ -547,11 +566,17 @@ export function App() {
     setStackedLayerView('blended');
     setOriginalOutputOpfsKey(null);
     setOutputOpfsKey(null);
+    setOriginalFullDims(null);
+    setStackedFullDims(null);
     setEditHistory([]);
+    setRedoHistory([]);
+    originalSkyMaskRef.current = null;
+    originalSkyMaskDimsRef.current = null;
     skyMaskRef.current = null;
     skyMaskDimsRef.current = null;
     skyMaskUndoRef.current = [];
     setBgOpen(false);
+    setBgSourcePreview(null);
     setBgBoxes([]);
     setBgMask(null);
     setBgCorrectedPreview(null);
@@ -1039,7 +1064,11 @@ export function App() {
       setOutputOpfsKey(result.outputOpfsKey);
       setOriginalStackedPreview(previewBuf);
       setStackedPreview(previewBuf);
+      setOriginalFullDims({ width: result.width, height: result.height });
       setEditHistory([]);
+      setRedoHistory([]);
+      originalSkyMaskRef.current = skyMaskRef.current ? new Uint8Array(skyMaskRef.current) : null;
+      originalSkyMaskDimsRef.current = skyMaskDimsRef.current ? { ...skyMaskDimsRef.current } : null;
       setSkyLayerPreview(
         result.skyPreview
           ? {
@@ -1161,7 +1190,12 @@ export function App() {
     setOutputOpfsKey(outKey);
     setOriginalStackedPreview(previewBuf);
     setStackedPreview(previewBuf);
+    setOriginalFullDims(dims);
     setStackedFullDims(dims);
+    setEditHistory([]);
+    setRedoHistory([]);
+    originalSkyMaskRef.current = skyMaskRef.current ? new Uint8Array(skyMaskRef.current) : null;
+    originalSkyMaskDimsRef.current = skyMaskDimsRef.current ? { ...skyMaskDimsRef.current } : null;
     setStackedColorMeta(meta);
 
     return { opfsKey: outKey, preview: previewBuf, dims };
@@ -1196,12 +1230,13 @@ export function App() {
 
   // Recompute Background Extraction preview in Web Worker whenever boxes or config change
   useEffect(() => {
-    if (!bgOpen || !originalStackedPreview || !workerRef.current || bgBoxes.length === 0) return;
+    const srcPreview = bgSourcePreview ?? stackedPreview;
+    if (!bgOpen || !srcPreview || !workerRef.current || bgBoxes.length === 0) return;
     let cancelled = false;
 
     const runPreview = async () => {
       try {
-        const copy = new Float32Array(originalStackedPreview.rgbFloat);
+        const copy = new Float32Array(srcPreview.rgbFloat);
         const res = await workerRef.current!.computeBackgroundPreview(
           bgBoxes,
           3,
@@ -1212,8 +1247,8 @@ export function App() {
             correctionMode: bgConfig.correctionMode,
           },
           Comlink.transfer(copy, [copy.buffer]),
-          originalStackedPreview.width,
-          originalStackedPreview.height,
+          srcPreview.width,
+          srcPreview.height,
           stackedColorMeta?.color
         );
         if (!cancelled) {
@@ -1230,7 +1265,8 @@ export function App() {
     };
   }, [
     bgOpen,
-    originalStackedPreview,
+    bgSourcePreview,
+    stackedPreview,
     bgBoxes,
     bgConfig.modelType,
     bgConfig.polyDegree,
@@ -1277,6 +1313,7 @@ export function App() {
       bgConfig.boxSizePx,
       mask
     );
+    setBgSourcePreview(target.preview);
     setBgMask(mask);
     setBgBoxes(grid);
     setBgOpen(true);
@@ -1290,24 +1327,26 @@ export function App() {
   ]);
 
   const handleRegenerateBgGrid = useCallback(() => {
-    if (!originalStackedPreview) return;
+    const srcPreview = bgSourcePreview ?? stackedPreview;
+    if (!srcPreview) return;
     const grid = generateSampleGrid(
-      originalStackedPreview.rgbFloat,
-      originalStackedPreview.width,
-      originalStackedPreview.height,
+      srcPreview.rgbFloat,
+      srcPreview.width,
+      srcPreview.height,
       3,
       bgConfig.samplesPerRow,
       bgConfig.boxSizePx,
       bgMask ?? undefined
     );
     setBgBoxes(grid);
-  }, [originalStackedPreview, bgConfig.samplesPerRow, bgConfig.boxSizePx, bgMask]);
+  }, [bgSourcePreview, stackedPreview, bgConfig.samplesPerRow, bgConfig.boxSizePx, bgMask]);
 
   const handleClickAddOrRemoveBgBox = useCallback(
     (nx: number, ny: number) => {
-      if (!originalStackedPreview) return;
-      const hitTolX = (bgConfig.boxSizePx * 0.65) / originalStackedPreview.width;
-      const hitTolY = (bgConfig.boxSizePx * 0.65) / originalStackedPreview.height;
+      const srcPreview = bgSourcePreview ?? stackedPreview;
+      if (!srcPreview) return;
+      const hitTolX = (bgConfig.boxSizePx * 0.65) / srcPreview.width;
+      const hitTolY = (bgConfig.boxSizePx * 0.65) / srcPreview.height;
 
       setBgBoxes((prev) => {
         const hitIdx = prev.findIndex(
@@ -1317,9 +1356,9 @@ export function App() {
           return prev.filter((_, idx) => idx !== hitIdx);
         }
         const m = measureSampleBox(
-          originalStackedPreview.rgbFloat,
-          originalStackedPreview.width,
-          originalStackedPreview.height,
+          srcPreview.rgbFloat,
+          srcPreview.width,
+          srcPreview.height,
           3,
           nx,
           ny,
@@ -1339,16 +1378,17 @@ export function App() {
         ];
       });
     },
-    [originalStackedPreview, bgConfig.boxSizePx, bgMask]
+    [bgSourcePreview, stackedPreview, bgConfig.boxSizePx, bgMask]
   );
 
   const handleDragBgBox = useCallback(
     (boxId: string, nx: number, ny: number) => {
-      if (!originalStackedPreview) return;
+      const srcPreview = bgSourcePreview ?? stackedPreview;
+      if (!srcPreview) return;
       const m = measureSampleBox(
-        originalStackedPreview.rgbFloat,
-        originalStackedPreview.width,
-        originalStackedPreview.height,
+        srcPreview.rgbFloat,
+        srcPreview.width,
+        srcPreview.height,
         3,
         nx,
         ny,
@@ -1371,14 +1411,15 @@ export function App() {
         )
       );
     },
-    [originalStackedPreview, bgConfig.boxSizePx, bgMask]
+    [bgSourcePreview, stackedPreview, bgConfig.boxSizePx, bgMask]
   );
 
   const handlePaintBgMask = useCallback(
     (nx: number, ny: number) => {
-      if (!originalStackedPreview || !bgMask) return;
-      const w = originalStackedPreview.width;
-      const h = originalStackedPreview.height;
+      const srcPreview = bgSourcePreview ?? stackedPreview;
+      if (!srcPreview || !bgMask) return;
+      const w = srcPreview.width;
+      const h = srcPreview.height;
       const cx = Math.round(nx * w);
       const cy = Math.round(ny * h);
       const r = bgBrushRadius;
@@ -1412,19 +1453,27 @@ export function App() {
         })
       );
     },
-    [originalStackedPreview, bgMask, bgBrushRadius]
+    [bgSourcePreview, stackedPreview, bgMask, bgBrushRadius]
   );
 
   const handleApplyBackgroundExtraction = useCallback(async () => {
-    if (!originalOutputOpfsKey || !workerRef.current) return;
+    if (!outputOpfsKey || !stackedPreview || !stackedFullDims || !workerRef.current) return;
     cancelRef.current = false;
     await workerRef.current.resetCancel();
-    const outKey = `bg_extracted_${Date.now()}.tiff`;
+    editSeqRef.current += 1;
+    const outKey = `bg_extracted_${Date.now()}_${editSeqRef.current}.tiff`;
     const startedAt = performance.now();
+
+    const maskMatchesDims =
+      settings.freezeGround &&
+      skyMaskRef.current &&
+      skyMaskDimsRef.current &&
+      skyMaskDimsRef.current.width === stackedFullDims.width &&
+      skyMaskDimsRef.current.height === stackedFullDims.height;
 
     try {
       const res = await workerRef.current.applyBackgroundExtractionFullRes(
-        originalOutputOpfsKey,
+        outputOpfsKey,
         outKey,
         bgBoxes,
         {
@@ -1445,19 +1494,25 @@ export function App() {
             startedAt,
           });
         }),
-        settings.freezeGround && skyMaskRef.current
-          ? { skyMask: skyMaskRef.current, featherPx: settings.maskFeatherPx }
+        maskMatchesDims
+          ? { skyMask: skyMaskRef.current!, featherPx: settings.maskFeatherPx }
           : undefined
       );
 
-      if (outputOpfsKey && stackedPreview && stackedFullDims) {
-        setEditHistory((prev) => [
-          ...prev.slice(-9),
-          { opfsKey: outputOpfsKey, preview: stackedPreview, dims: stackedFullDims },
-        ]);
-      }
+      setEditHistory((prev) => [
+        ...prev.slice(-19),
+        {
+          opfsKey: outputOpfsKey,
+          preview: stackedPreview,
+          dims: stackedFullDims,
+          skyMask: skyMaskRef.current ? new Uint8Array(skyMaskRef.current) : null,
+          skyMaskDims: skyMaskDimsRef.current ? { ...skyMaskDimsRef.current } : null,
+        },
+      ]);
+      setRedoHistory([]);
 
       setOutputOpfsKey(res.outputOpfsKey);
+      setStackedFullDims({ width: res.width, height: res.height });
       setStackedPreview({
         label: `Background Extracted (${res.width}×${res.height})`,
         width: res.preview.width,
@@ -1465,6 +1520,7 @@ export function App() {
         rgbFloat: res.preview.rgbFloat,
       });
       setBgOpen(false);
+      setBgSourcePreview(null);
       setProgress({
         phase: 'done',
         current: 1,
@@ -1488,27 +1544,39 @@ export function App() {
         setErrorBanner(msg);
       }
     }
-  }, [originalOutputOpfsKey, bgBoxes, bgConfig]);
+  }, [
+    outputOpfsKey,
+    stackedPreview,
+    stackedFullDims,
+    bgBoxes,
+    bgConfig,
+    settings.freezeGround,
+    settings.maskFeatherPx,
+  ]);
 
   const handleResetBackgroundExtraction = useCallback(() => {
-    if (originalOutputOpfsKey && originalStackedPreview) {
-      setOutputOpfsKey(originalOutputOpfsKey);
-      setStackedPreview(originalStackedPreview);
-      const mask = new Uint8Array(originalStackedPreview.width * originalStackedPreview.height);
-      setBgMask(mask);
-      setBgBoxes(
-        generateSampleGrid(
-          originalStackedPreview.rgbFloat,
-          originalStackedPreview.width,
-          originalStackedPreview.height,
-          3,
-          bgConfig.samplesPerRow,
-          bgConfig.boxSizePx,
-          mask
-        )
-      );
-    }
-  }, [originalOutputOpfsKey, originalStackedPreview, bgConfig.samplesPerRow, bgConfig.boxSizePx]);
+    const srcPreview = bgSourcePreview ?? stackedPreview;
+    if (!srcPreview) return;
+    const mask = buildPreviewGroundExclusionMask(srcPreview.width, srcPreview.height);
+    setBgMask(mask);
+    setBgBoxes(
+      generateSampleGrid(
+        srcPreview.rgbFloat,
+        srcPreview.width,
+        srcPreview.height,
+        3,
+        bgConfig.samplesPerRow,
+        bgConfig.boxSizePx,
+        mask
+      )
+    );
+  }, [
+    bgSourcePreview,
+    stackedPreview,
+    buildPreviewGroundExclusionMask,
+    bgConfig.samplesPerRow,
+    bgConfig.boxSizePx,
+  ]);
 
   const handleOpenCrop = useCallback(async () => {
     const target = await ensureActiveTiffForTools();
@@ -1541,10 +1609,11 @@ export function App() {
   );
 
   const handleApplyCrop = useCallback(async () => {
-    if (!outputOpfsKey || !stackedFullDims || !workerRef.current) return;
+    if (!outputOpfsKey || !stackedPreview || !stackedFullDims || !workerRef.current) return;
     cancelRef.current = false;
     await workerRef.current.resetCancel();
-    const outKey = `cropped_${Date.now()}.tiff`;
+    editSeqRef.current += 1;
+    const outKey = `cropped_${Date.now()}_${editSeqRef.current}.tiff`;
     const startedAt = performance.now();
 
     const rectPx = {
@@ -1574,11 +1643,35 @@ export function App() {
         cropRotationDeg
       );
 
-      if (outputOpfsKey && stackedPreview && stackedFullDims) {
-        setEditHistory((prev) => [
-          ...prev.slice(-9),
-          { opfsKey: outputOpfsKey, preview: stackedPreview, dims: stackedFullDims },
-        ]);
+      setEditHistory((prev) => [
+        ...prev.slice(-19),
+        {
+          opfsKey: outputOpfsKey,
+          preview: stackedPreview,
+          dims: stackedFullDims,
+          skyMask: skyMaskRef.current ? new Uint8Array(skyMaskRef.current) : null,
+          skyMaskDims: skyMaskDimsRef.current ? { ...skyMaskDimsRef.current } : null,
+        },
+      ]);
+      setRedoHistory([]);
+
+      // Apply the exact same crop/rotation to the sky mask, once
+      if (
+        skyMaskRef.current &&
+        skyMaskDimsRef.current &&
+        skyMaskDimsRef.current.width === stackedFullDims.width &&
+        skyMaskDimsRef.current.height === stackedFullDims.height
+      ) {
+        const croppedMask = cropSkyMask(
+          skyMaskRef.current,
+          skyMaskDimsRef.current.width,
+          skyMaskDimsRef.current.height,
+          rectPx,
+          cropRotationDeg
+        );
+        skyMaskRef.current = croppedMask.mask;
+        skyMaskDimsRef.current = { width: croppedMask.width, height: croppedMask.height };
+        setSkyMaskVersion((v) => v + 1);
       }
 
       setOutputOpfsKey(res.outputOpfsKey);
@@ -1613,21 +1706,13 @@ export function App() {
         setErrorBanner(msg);
       }
     }
-  }, [outputOpfsKey, stackedFullDims, cropRect, cropRotationDeg]);
+  }, [outputOpfsKey, stackedPreview, stackedFullDims, cropRect, cropRotationDeg]);
 
   const handleResetCrop = useCallback(() => {
-    if (originalOutputOpfsKey && originalStackedPreview && stackedColorMeta) {
-      setOutputOpfsKey(originalOutputOpfsKey);
-      setStackedPreview(originalStackedPreview);
-      setStackedFullDims({
-        width: stackedColorMeta.width,
-        height: stackedColorMeta.height,
-      });
-    }
     setCropAspect('free');
     setCropRotationDeg(0);
     setCropRect({ nx: 0.05, ny: 0.05, nw: 0.9, nh: 0.9 });
-  }, [originalOutputOpfsKey, originalStackedPreview, stackedColorMeta]);
+  }, []);
 
   const framePreview: PreviewBuffer | null =
     selectedFrame?.preview && selectedFrame.metadata
@@ -1641,29 +1726,89 @@ export function App() {
 
   const canStack = frames.filter((f) => f.included && f.status === 'ready').length >= 2;
 
-  // Guided flow step calculation: 0 = Add photos, 1 = Stack, 2 = Edit, 3 = Export
-  const flowStep =
-    outputOpfsKey && (bgOpen || cropOpen || stackedPreview)
-      ? outputOpfsKey
-        ? 2
-        : 3
-      : canStack
-      ? 1
-      : 0;
-
   const handleUndoEdit = useCallback(() => {
-    setEditHistory((prev) => {
-      if (prev.length === 0) return prev;
-      const last = prev[prev.length - 1];
-      setOutputOpfsKey(last.opfsKey);
-      setStackedPreview(last.preview);
-      setStackedFullDims(last.dims);
-      setViewMode('stacked');
-      return prev.slice(0, -1);
-    });
-  }, []);
+    if (editHistory.length === 0 || !outputOpfsKey || !stackedPreview || !stackedFullDims) return;
+    const last = editHistory[editHistory.length - 1];
+    const currentSnapshot = {
+      opfsKey: outputOpfsKey,
+      preview: stackedPreview,
+      dims: stackedFullDims,
+      skyMask: skyMaskRef.current ? new Uint8Array(skyMaskRef.current) : null,
+      skyMaskDims: skyMaskDimsRef.current ? { ...skyMaskDimsRef.current } : null,
+    };
+    setRedoHistory((prev) => [...prev.slice(-19), currentSnapshot]);
+    setEditHistory((prev) => prev.slice(0, -1));
+    setOutputOpfsKey(last.opfsKey);
+    setStackedPreview(last.preview);
+    setStackedFullDims(last.dims);
+    skyMaskRef.current = last.skyMask ? new Uint8Array(last.skyMask) : null;
+    skyMaskDimsRef.current = last.skyMaskDims ? { ...last.skyMaskDims } : null;
+    setSkyMaskVersion((v) => v + 1);
+    setBgOpen(false);
+    setBgSourcePreview(null);
+    setCropOpen(false);
+    setViewMode('stacked');
+  }, [editHistory, outputOpfsKey, stackedPreview, stackedFullDims]);
 
-  // Global keyboard shortcuts ([ left panel, ] right panel, Ctrl/Cmd+E export, Ctrl/Cmd+Z undo)
+  const handleRedoEdit = useCallback(() => {
+    if (redoHistory.length === 0 || !outputOpfsKey || !stackedPreview || !stackedFullDims) return;
+    const next = redoHistory[redoHistory.length - 1];
+    const currentSnapshot = {
+      opfsKey: outputOpfsKey,
+      preview: stackedPreview,
+      dims: stackedFullDims,
+      skyMask: skyMaskRef.current ? new Uint8Array(skyMaskRef.current) : null,
+      skyMaskDims: skyMaskDimsRef.current ? { ...skyMaskDimsRef.current } : null,
+    };
+    setEditHistory((prev) => [...prev.slice(-19), currentSnapshot]);
+    setRedoHistory((prev) => prev.slice(0, -1));
+    setOutputOpfsKey(next.opfsKey);
+    setStackedPreview(next.preview);
+    setStackedFullDims(next.dims);
+    skyMaskRef.current = next.skyMask ? new Uint8Array(next.skyMask) : null;
+    skyMaskDimsRef.current = next.skyMaskDims ? { ...next.skyMaskDims } : null;
+    setSkyMaskVersion((v) => v + 1);
+    setBgOpen(false);
+    setBgSourcePreview(null);
+    setCropOpen(false);
+    setViewMode('stacked');
+  }, [redoHistory, outputOpfsKey, stackedPreview, stackedFullDims]);
+
+  const handleResetToOriginal = useCallback(() => {
+    if (!originalOutputOpfsKey || !originalStackedPreview || !originalFullDims) return;
+    if (outputOpfsKey && stackedPreview && stackedFullDims && outputOpfsKey !== originalOutputOpfsKey) {
+      setEditHistory((prev) => [
+        ...prev.slice(-19),
+        {
+          opfsKey: outputOpfsKey,
+          preview: stackedPreview,
+          dims: stackedFullDims,
+          skyMask: skyMaskRef.current ? new Uint8Array(skyMaskRef.current) : null,
+          skyMaskDims: skyMaskDimsRef.current ? { ...skyMaskDimsRef.current } : null,
+        },
+      ]);
+      setRedoHistory([]);
+    }
+    setOutputOpfsKey(originalOutputOpfsKey);
+    setStackedPreview(originalStackedPreview);
+    setStackedFullDims(originalFullDims);
+    skyMaskRef.current = originalSkyMaskRef.current ? new Uint8Array(originalSkyMaskRef.current) : null;
+    skyMaskDimsRef.current = originalSkyMaskDimsRef.current ? { ...originalSkyMaskDimsRef.current } : null;
+    setSkyMaskVersion((v) => v + 1);
+    setBgOpen(false);
+    setBgSourcePreview(null);
+    setCropOpen(false);
+    setViewMode('stacked');
+  }, [
+    originalOutputOpfsKey,
+    originalStackedPreview,
+    originalFullDims,
+    outputOpfsKey,
+    stackedPreview,
+    stackedFullDims,
+  ]);
+
+  // Global keyboard shortcuts ([ left panel, ] right panel, Ctrl/Cmd+E export, Ctrl/Cmd+Z undo, Ctrl/Cmd+Shift+Z / Y redo)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
@@ -1679,6 +1824,14 @@ export function App() {
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'e') {
         e.preventDefault();
         if (hasEditableImage && !isBusy) handleExport();
+      } else if (
+        (e.metaKey || e.ctrlKey) &&
+        ((e.key.toLowerCase() === 'z' && e.shiftKey) || e.key.toLowerCase() === 'y')
+      ) {
+        if (redoHistory.length > 0 && !isBusy) {
+          e.preventDefault();
+          handleRedoEdit();
+        }
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         if (editHistory.length > 0 && !isBusy) {
           e.preventDefault();
@@ -1688,7 +1841,15 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [hasEditableImage, isBusy, handleExport, editHistory.length, handleUndoEdit]);
+  }, [
+    hasEditableImage,
+    isBusy,
+    handleExport,
+    editHistory.length,
+    redoHistory.length,
+    handleUndoEdit,
+    handleRedoEdit,
+  ]);
 
   const startResize = (side: 'left' | 'right') => (e: PointerEvent<HTMLDivElement>) => {
     resizeRef.current = {
@@ -1745,27 +1906,7 @@ export function App() {
             </button>
           </div>
 
-          {activePage === 'studio' ? (
-            <div className="flow-stepper" aria-label="Workflow steps">
-              {[
-                { id: 0, label: 'Add photos' },
-                { id: 1, label: 'Stack' },
-                { id: 2, label: 'Edit' },
-                { id: 3, label: 'Export' },
-              ].map((step, idx) => (
-                <Fragment key={step.id}>
-                  {idx > 0 && <span className="flow-sep">›</span>}
-                  <span
-                    className={`flow-step ${
-                      flowStep === step.id ? 'active' : flowStep > step.id ? 'done' : ''
-                    }`}
-                  >
-                    {step.label}
-                  </span>
-                </Fragment>
-              ))}
-            </div>
-          ) : (
+          {activePage === 'contact' && (
             <div className="flow-stepper" aria-label="Contact section">
               <span className="flow-step active">Contact &amp; Support</span>
             </div>
@@ -1786,13 +1927,37 @@ export function App() {
 
                 <button
                   type="button"
-                  className="btn"
+                  className="btn btn-icon"
+                  disabled={redoHistory.length === 0 || isBusy}
+                  title="Redo edit (Ctrl/Cmd+Shift+Z)"
+                  onClick={handleRedoEdit}
+                >
+                  <Redo2 size={15} strokeWidth={1.6} />
+                </button>
+
+                <button
+                  type="button"
+                  className="btn btn-icon"
+                  disabled={
+                    !originalOutputOpfsKey ||
+                    outputOpfsKey === originalOutputOpfsKey ||
+                    isBusy
+                  }
+                  title="Reset to original stack"
+                  onClick={handleResetToOriginal}
+                >
+                  <RotateCcw size={14} strokeWidth={1.6} />
+                </button>
+
+                <button
+                  type="button"
+                  className="btn desktop-only"
                   disabled={isBusy}
                   title="Grant read/write permission to a folder on any drive for cache & output"
                   onClick={handleGrantFolderAccess}
                 >
                   <FolderOpen size={14} strokeWidth={1.5} />
-                  <span className="desktop-only">
+                  <span>
                     {cacheFolderName ? `Cache: ${cacheFolderName}` : 'Cache Folder'}
                   </span>
                 </button>
@@ -1924,7 +2089,7 @@ export function App() {
 
         <PreviewCanvas
           framePreview={framePreview}
-          stackedPreview={bgOpen ? originalStackedPreview : stackedPreview}
+          stackedPreview={bgOpen && bgSourcePreview ? bgSourcePreview : stackedPreview}
           skyLayerPreview={skyLayerPreview}
           groundLayerPreview={groundLayerPreview}
           stackedLayerView={stackedLayerView}
@@ -2019,10 +2184,9 @@ export function App() {
               onChangeBrushRadius={setBgBrushRadius}
               onRegenerateGrid={handleRegenerateBgGrid}
               onClearMask={() => {
-                if (!originalStackedPreview) return;
-                const cleared = new Uint8Array(
-                  originalStackedPreview.width * originalStackedPreview.height
-                );
+                const src = bgSourcePreview ?? stackedPreview;
+                if (!src) return;
+                const cleared = new Uint8Array(src.width * src.height);
                 setBgMask(cleared);
                 setBgBoxes((prev) =>
                   prev.map((b) => (b.rejectedReason === 'masked' ? { ...b, active: true, rejectedReason: undefined } : b))
@@ -2032,7 +2196,10 @@ export function App() {
               onReset={handleResetBackgroundExtraction}
               onCancel={() => {
                 if (isBusy) handleCancel();
-                else setBgOpen(false);
+                else {
+                  setBgOpen(false);
+                  setBgSourcePreview(null);
+                }
               }}
             />
           ) : cropOpen && stackedFullDims ? (
@@ -2166,10 +2333,9 @@ export function App() {
               onChangeBrushRadius={setBgBrushRadius}
               onRegenerateGrid={handleRegenerateBgGrid}
               onClearMask={() => {
-                if (!originalStackedPreview) return;
-                const cleared = new Uint8Array(
-                  originalStackedPreview.width * originalStackedPreview.height
-                );
+                const src = bgSourcePreview ?? stackedPreview;
+                if (!src) return;
+                const cleared = new Uint8Array(src.width * src.height);
                 setBgMask(cleared);
                 setBgBoxes((prev) =>
                   prev.map((b) =>
@@ -2186,7 +2352,10 @@ export function App() {
               onReset={handleResetBackgroundExtraction}
               onCancel={() => {
                 if (isBusy) handleCancel();
-                else setBgOpen(false);
+                else {
+                  setBgOpen(false);
+                  setBgSourcePreview(null);
+                }
                 setMobileTab('settings');
               }}
             />
@@ -2221,39 +2390,25 @@ export function App() {
                 <span className="panel-title">Export 16-bit TIFF</span>
               </div>
               <div className="panel-body">
-                <div className="toggle-row">
-                  <span className="toggle-label">Remove Light Pollution</span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={settings.exportApplyBackgroundExtraction}
-                    className={`toggle-switch ${
-                      settings.exportApplyBackgroundExtraction ? 'on' : ''
-                    }`}
-                    onClick={() =>
-                      setSettings((p) => ({
-                        ...p,
-                        exportApplyBackgroundExtraction: !p.exportApplyBackgroundExtraction,
-                      }))
-                    }
-                  >
-                    <span className="toggle-thumb" />
-                  </button>
-                </div>
-                <div className="toggle-row">
-                  <span className="toggle-label">Apply Auto-Stretch</span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={settings.exportApplyStretch}
-                    className={`toggle-switch ${settings.exportApplyStretch ? 'on' : ''}`}
-                    onClick={() =>
-                      setSettings((p) => ({ ...p, exportApplyStretch: !p.exportApplyStretch }))
-                    }
-                  >
-                    <span className="toggle-thumb" />
-                  </button>
-                </div>
+                <LiquidToggle
+                  label="Remove Light Pollution"
+                  checked={settings.exportApplyBackgroundExtraction}
+                  disabled={isBusy}
+                  onChange={(v) =>
+                    setSettings((p) => ({
+                      ...p,
+                      exportApplyBackgroundExtraction: v,
+                    }))
+                  }
+                />
+                <LiquidToggle
+                  label="Apply Auto-Stretch"
+                  checked={settings.exportApplyStretch}
+                  disabled={isBusy}
+                  onChange={(v) =>
+                    setSettings((p) => ({ ...p, exportApplyStretch: v }))
+                  }
+                />
                 <button
                   type="button"
                   className="btn btn-primary"

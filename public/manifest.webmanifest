@@ -1,7 +1,7 @@
 {
-  "name": "Pegasi — Free Online Astrophotography Stacker",
+  "name": "Pegasi - Free Astrophoto Stacker",
   "short_name": "Pegasi",
-  "description": "Free online astro stacking and astrophotography image processing directly in your browser. 100% local and private.",
+  "description": "Browser-based astrophotography stacking with star alignment, Freeze Ground and background extraction. No uploads, no server.",
   "start_url": "/",
   "display": "standalone",
   "orientation": "any",

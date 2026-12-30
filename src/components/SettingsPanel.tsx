@@ -405,18 +405,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 </button>
               </div>
 
-              <div className="toggle-row" style={{ padding: '2px 0 8px' }}>
-                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Preview Mask</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={showMaskOverlay}
-                  className={`toggle-switch ${showMaskOverlay ? 'on' : ''}`}
-                  onClick={onToggleShowMaskOverlay}
-                >
-                  <span className="toggle-thumb" />
-                </button>
-              </div>
+              <LiquidToggle
+                label="Preview Mask"
+                checked={showMaskOverlay}
+                onChange={onToggleShowMaskOverlay}
+              />
 
               <span className="setting-label" style={{ fontSize: 11, marginBottom: 5 }}>
                 Ground Layer
@@ -538,6 +531,32 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 Crop…
               </button>
             </div>
+          </div>
+
+          <div
+            className="desktop-only"
+            style={{
+              marginTop: 14,
+              paddingTop: 12,
+              borderTop: '1px solid var(--border-subtle)',
+              flexDirection: 'column',
+            }}
+          >
+            <span className="setting-label">Export Options (16-bit TIFF)</span>
+            <LiquidToggle
+              label="Remove Light Pollution"
+              checked={settings.exportApplyBackgroundExtraction}
+              disabled={isBusy}
+              hint="Apply quick background extraction to the exported TIFF"
+              onChange={(v) => onUpdateSettings({ exportApplyBackgroundExtraction: v })}
+            />
+            <LiquidToggle
+              label="Apply Auto-Stretch"
+              checked={settings.exportApplyStretch}
+              disabled={isBusy}
+              hint="Bake the preview stretch into the exported TIFF"
+              onChange={(v) => onUpdateSettings({ exportApplyStretch: v })}
+            />
           </div>
 
           {showUpdateCheck && (
